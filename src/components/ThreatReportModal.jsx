@@ -8,7 +8,6 @@ import { classMeta } from '../lib/palette';
 import { getSignalDisplayMeta } from '../lib/threat-normalize';
 
 const SUMMARY_TTL_MS = 7 * 60 * 1000;
-const summaryCache = new Map();
 
 const MITRE_MAP = {
   DDOS: { id: 'T1499', name: 'Endpoint Denial of Service' },
@@ -21,11 +20,11 @@ const RISK_LABEL = { HIGH: 'High risk', MEDIUM: 'Medium risk', LOW: 'Low risk' }
 
 const cacheKey = (ip, provider) => `${ip}|${provider}`;
 
-const readSummary = (key) => {
-  const entry = summaryCache.get(key);
+const readSummary = (reports, key) => {
+  const entry = reports?.get(key);
   if (!entry) return null;
   if (entry.expiresAt <= Date.now()) {
-    summaryCache.delete(key);
+    reports.delete(key);
     return null;
   }
   return entry.value;
@@ -63,13 +62,13 @@ const SignalFigure = ({ label, meta }) => (
 
 const FOCUSABLE = 'a[href],button:not([disabled]),select,textarea,input,[tabindex]:not([tabindex="-1"])';
 
-const ReportDialog = ({ threat, onClose, aiProvider }) => {
+const ReportDialog = ({ threat, onClose, aiProvider, aiToken, reports }) => {
   const titleId = useId();
   const ip = threat.origin?.ip || '';
   const dialogRef = useRef(null);
   const requestRef = useRef(null);
   const [status, setStatus] = useState('idle');
-  const [summary, setSummary] = useState(() => (ip ? readSummary(cacheKey(ip, aiProvider)) : null));
+  const [summary, setSummary] = useState(() => (ip ? readSummary(reports, cacheKey(ip, aiProvider)) : null));
   const [error, setError] = useState(null);
   const [copied, setCopied] = useState(false);
 
@@ -128,6 +127,7 @@ const ReportDialog = ({ threat, onClose, aiProvider }) => {
       const data = await apiFetch('/report', {
         method: 'POST',
         signal: controller.signal,
+        aiToken,
         headers: { 'X-AI-Provider': aiProvider },
         body: {
           provider: aiProvider,
@@ -161,7 +161,7 @@ const ReportDialog = ({ threat, onClose, aiProvider }) => {
         risk: String(ai.risk_level || 'MEDIUM').toUpperCase(),
         provider: String(ai.provider || aiProvider).toUpperCase(),
       };
-      summaryCache.set(cacheKey(ip, aiProvider), { value: result, expiresAt: Date.now() + SUMMARY_TTL_MS });
+      reports?.set(cacheKey(ip, aiProvider), { value: result, expiresAt: Date.now() + SUMMARY_TTL_MS });
       setSummary(result);
       setStatus('idle');
     } catch (err) {
@@ -343,10 +343,10 @@ const ReportDialog = ({ threat, onClose, aiProvider }) => {
   );
 };
 
-const ThreatReportModal = ({ threat, isOpen, onClose, aiProvider = 'auto' }) => (
+const ThreatReportModal = ({ threat, isOpen, onClose, aiProvider = 'auto', aiToken, reports }) => (
   <AnimatePresence>
     {isOpen && threat && (
-      <ReportDialog key={`${threat.id}|${aiProvider}`} threat={threat} onClose={onClose} aiProvider={aiProvider} />
+      <ReportDialog key={`${threat.id}|${aiProvider}`} threat={threat} onClose={onClose} aiProvider={aiProvider} aiToken={aiToken} reports={reports} />
     )}
   </AnimatePresence>
 );

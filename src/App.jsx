@@ -69,6 +69,7 @@ const App = () => {
   const colors = THEMES[theme];
   const [mode, setMode] = useState('live');
   const [provider, setProvider] = useState(readStoredProvider);
+  const [aiAccess, setAiAccess] = useState(() => ({ token: '', reports: new Map(), version: 0 }));
   const [filter, setFilter] = useState('ALL');
   const [selectedId, setSelectedId] = useState(null);
   const [hoveredId, setHoveredId] = useState(null);
@@ -77,10 +78,11 @@ const App = () => {
   const [sideTab, setSideTab] = useState('feed');
 
   const live = mode === 'live';
-  const feed = useThreatFeed({ enabled: live, provider });
+  const feed = useThreatFeed({ enabled: live, provider, aiToken: aiAccess.token });
   const sim = useSimulation({ active: !live });
   const { reset: resetSim } = sim;
-  const analysis = useThreatAnalysis(provider);
+  const analysis = useThreatAnalysis(provider, aiAccess.token);
+  const changeAiToken = (token) => setAiAccess((previous) => ({ token, reports: new Map(), version: previous.version + 1 }));
 
   useEffect(() => {
     try {
@@ -141,6 +143,8 @@ const App = () => {
       aiHealth={feed.aiHealth}
       provider={provider}
       onProviderChange={setProvider}
+      hasAiToken={Boolean(aiAccess.token)}
+      onAiTokenChange={changeAiToken}
       status={feed.status}
     />
   ) : (
@@ -346,7 +350,7 @@ const App = () => {
 
         <StatusBar mode={mode} status={feed.status} lastUpdated={feed.lastUpdated} meta={feed.meta} count={attacks.length} />
 
-        <ThreatReportModal threat={reportThreat} isOpen={Boolean(reportThreat)} onClose={closeReport} aiProvider={provider} />
+        <ThreatReportModal key={aiAccess.version} threat={reportThreat} isOpen={Boolean(reportThreat)} onClose={closeReport} aiProvider={provider} aiToken={aiAccess.token} reports={aiAccess.reports} />
       </div>
     </MotionConfig>
   );

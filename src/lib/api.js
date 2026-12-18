@@ -12,16 +12,18 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiFetch(path, { signal, method = 'GET', headers = {}, body } = {}) {
+export async function apiFetch(path, { signal, method = 'GET', headers = {}, body, aiToken } = {}) {
   let response;
   try {
     response = await fetch(`${API_BASE}${path}`, {
       method,
       signal,
+      ...(aiToken ? { redirect: 'error' } : {}),
       headers: {
         Accept: 'application/json',
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         ...headers,
+        ...(aiToken ? { Authorization: `Bearer ${aiToken}` } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
@@ -51,6 +53,10 @@ export const isAbortError = (err) => err?.name === 'AbortError';
 
 export function describeApiError(err) {
   if (!err) return 'Unknown error';
+  if (err.code === 'ai_budget_exhausted') return 'The daily AI budget has been reached. It resets at midnight UTC.';
+  if (err.code === 'ai_budget_unavailable') return 'The AI budget is unavailable. Try again later.';
+  if (err.code === 'ai_access_unavailable') return 'AI access is not configured on the server.';
+  if (err.code === 'ai_authorization_required') return 'Enter a valid AI access token in Overview.';
   if (err.status === 429) return 'Too many requests. Try again in a minute.';
   if (err.code === 'network_error') return 'Cannot reach the API server.';
   const reason = String(err.code || '').toLowerCase();

@@ -7,9 +7,11 @@ const fs = require('fs');
 const path = require('path');
 const helmet = require('helmet');
 const { rateLimit } = require('express-rate-limit');
+const { AiBudgetError, createAiAccess } = require('./ai-access');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const aiAccess = createAiAccess(process.env);
 
 const PLACEHOLDER_KEY_PATTERN = /^your_[a-z0-9_]+_key_here$/i;
 
@@ -193,6 +195,8 @@ const AI_ERROR_LABELS = {
   [AI_ERROR_CODES.UPSTREAM_HTTP_ERROR]: 'AI upstream error',
   [AI_ERROR_CODES.NETWORK_ERROR]: 'AI network error',
   [AI_ERROR_CODES.NO_PROVIDER]: 'No AI provider available',
+  ai_budget_exhausted: 'The daily AI budget has been reached',
+  ai_budget_unavailable: 'The AI budget is unavailable',
 };
 
 function buildAiError(code, detail = null, provider = null) {
@@ -267,6 +271,7 @@ const CORS_ORIGINS = String(process.env.CORS_ORIGIN || 'http://localhost:5173,ht
 app.disable('x-powered-by');
 app.use(helmet());
 app.use(cors({ origin: CORS_ORIGINS }));
+app.post(['/api/analyze', '/api/report'], aiAccess.requireAuthorization);
 app.use(express.json({ limit: '16kb' }));
 
 const aiRateLimiter = rateLimit({
@@ -521,7 +526,7 @@ function getProviderErrorCategory(err) {
 
 function scrubSecrets(text) {
   let out = String(text || '');
-  for (const secret of [ABUSE_KEY, IPINFO_KEY, OTX_KEY, SHODAN_KEY, GEMINI_API_KEY, OPENAI_API_KEY]) {
+  for (const secret of [ABUSE_KEY, IPINFO_KEY, OTX_KEY, SHODAN_KEY, GEMINI_API_KEY, OPENAI_API_KEY, process.env.AI_ACCESS_TOKEN, process.env.UPSTASH_REDIS_REST_TOKEN]) {
     if (secret) out = out.split(secret).join('[redacted]');
   }
   return out.replace(/([?&](?:key|token)=)[^&\s]+/gi, '$1[redacted]');
@@ -622,12 +627,19 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 4000, usageProvid
   }
 }
 
-function fetchWithOptionalTimeout(url, options = {}, timeoutMs = 0) {
-  const numericTimeout = Number(timeoutMs);
-  if (!Number.isFinite(numericTimeout) || numericTimeout <= 0) {
-    return fetch(url, options);
+async function fetchPaidAi(operation, provider, url, options, timeoutMs) {
+  await aiAccess.reserve(operation);
+  if (provider === 'gemini') {
+    if (isGeminiRateLimited()) throw new AiBudgetError(AI_ERROR_CODES.THROTTLED);
+    recordGeminiRequest();
   }
-  return fetchWithTimeout(url, options, numericTimeout);
+  return fetchWithTimeout(url, { ...options, redirect: 'error' }, timeoutMs);
+}
+
+function aiBudgetStatus(code) {
+  if (code === 'ai_budget_exhausted') return 429;
+  if (code === 'ai_budget_unavailable') return 503;
+  return null;
 }
 
 function clampNumber(value, min, max, fallback = 0) {
@@ -958,7 +970,7 @@ async function classifyThreatWithAI(normalizedThreat, mode) {
   }
 
   const requestPayload = {
-    sourceCountry: normalizedThreat.sourceCountry,
+    sourceCountry: sanitizeCountryInput(normalizedThreat.sourceCountry),
     provider: normalizedThreat.provider,
     sourceIp: normalizedThreat.sourceIp,
     score: normalizedThreat.score,
@@ -969,9 +981,16 @@ async function classifyThreatWithAI(normalizedThreat, mode) {
   let lastError = null;
   for (let i = 0; i < attemptedProviders.length; i += 1) {
     const provider = attemptedProviders[i];
-    const outcome = provider === 'openai'
-      ? await classifyWithOpenAI(requestPayload)
-      : await classifyWithGemini(requestPayload);
+    let outcome;
+    try {
+      outcome = provider === 'openai'
+        ? await classifyWithOpenAI(requestPayload)
+        : await classifyWithGemini(requestPayload);
+    } catch (err) {
+      if (!(err instanceof AiBudgetError)) throw err;
+      lastError = buildAiError(err.code, null, provider);
+      break;
+    }
 
     if (outcome?.result) {
       return {
@@ -1031,7 +1050,7 @@ async function classifyWithOpenAI(data) {
   };
 
   try {
-    const response = await fetchWithTimeout(
+    const response = await fetchPaidAi('classify', 'openai',
       'https://api.openai.com/v1/chat/completions',
       {
         method: 'POST',
@@ -1055,6 +1074,7 @@ async function classifyWithOpenAI(data) {
     const parsed = parseAiJson(content);
     return { result: normalizeAiResponse(parsed), error: null };
   } catch (err) {
+    if (err instanceof AiBudgetError) throw err;
     return {
       result: null,
       error: buildAiError(
@@ -1075,6 +1095,7 @@ async function classifyWithGemini(data) {
   const PROMPT_STRING = `You classify cyber threats. Return strict JSON object only with keys: type, confidence, reason. type must be one of DDOS, MALWARE, SCAN, LOW. confidence must be number 0-100. Keep reason short.\n\n${JSON.stringify(data)}`;
 
   const body = {
+    generationConfig: { maxOutputTokens: 1024 },
     contents: [
       {
         parts: [{ text: PROMPT_STRING }]
@@ -1088,11 +1109,10 @@ async function classifyWithGemini(data) {
     console.warn('[Gemini Classify] Local rate-limit guard: RPM or RPD limit reached, skipping call');
     return { result: null, error: buildAiError(AI_ERROR_CODES.THROTTLED, 'gemini_local_rate_limit', 'gemini') };
   }
-  recordGeminiRequest();
   console.log(`[Gemini Classify] Model: ${model} | Timeout: ${AI_TIMEOUT_MS}ms | IP: ${data?.sourceIp || 'N/A'}`);
 
   try {
-    const response = await fetchWithTimeout(
+    const response = await fetchPaidAi('classify', 'gemini',
       endpoint,
       {
         method: 'POST',
@@ -1154,6 +1174,7 @@ async function classifyWithGemini(data) {
     }
     return { result: normalized, error: null };
   } catch (err) {
+    if (err instanceof AiBudgetError) throw err;
     console.warn(`[Gemini Classify] Fetch error: ${err.message}`);
     return {
       result: null,
@@ -1378,6 +1399,7 @@ function buildGeminiReportRequestBodies(payload) {
   const PROMPT_STRING = `${AI_REPORT_SYSTEM_PROMPT}\n\n${JSON.stringify(payload)}`;
   return [
     {
+      generationConfig: { maxOutputTokens: 2048 },
       contents: [
         {
           role: 'user',
@@ -1415,7 +1437,7 @@ async function generateReportSummaryWithOpenAI(payload) {
   };
 
   try {
-    const response = await fetchWithOptionalTimeout(
+    const response = await fetchPaidAi('report', 'openai',
       'https://api.openai.com/v1/chat/completions',
       {
         method: 'POST',
@@ -1455,6 +1477,7 @@ async function generateReportSummaryWithOpenAI(payload) {
       provider: 'openai',
     });
   } catch (err) {
+    if (err instanceof AiBudgetError) throw err;
     console.warn('[AI Report][openai] Request failed:', err.message);
     return buildAiReportAttemptResult({
       reasonCode: isAiTimeoutError(err)
@@ -1493,8 +1516,7 @@ async function generateReportSummaryWithGemini(payload) {
           provider: 'gemini',
         });
       }
-      recordGeminiRequest();
-      const response = await fetchWithOptionalTimeout(
+      const response = await fetchPaidAi('report', 'gemini',
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
         {
           method: 'POST',
@@ -1557,6 +1579,7 @@ async function generateReportSummaryWithGemini(payload) {
 
     return lastFailure;
   } catch (err) {
+    if (err instanceof AiBudgetError) throw err;
     console.warn('[AI Report][gemini] Request failed:', err.message);
     return buildAiReportAttemptResult({
       reasonCode: isAiTimeoutError(err)
@@ -1655,6 +1678,9 @@ async function generateAiReportSummary(threat, mode = resolveDefaultAiProviderMo
     }
   } catch (err) {
     incrementAiMetric('failedCalls');
+    if (err instanceof AiBudgetError) {
+      return { ...buildAiReportAttemptResult({ reasonCode: err.code }), attemptedProviders };
+    }
     console.warn('[AI Report] Summary generation failed:', err.message);
     const failureResult = {
       ...buildAiReportAttemptResult({
@@ -1830,7 +1856,9 @@ async function applyOptionalAiLayer(ruleThreat, mode, threshold = 70, options = 
   const aiOutcome = await classifyThreatWithAI(ruleThreat, mode);
   const aiResult = aiOutcome.result;
   // Failures are cached only briefly so one transient error does not blind an IP for 10 minutes.
-  writeAiCache(cacheKey, aiOutcome, aiResult ? AI_CACHE_TTL_MS : AI_FAILURE_CACHE_TTL_MS);
+  if (!aiBudgetStatus(aiOutcome.error?.code)) {
+    writeAiCache(cacheKey, aiOutcome, aiResult ? AI_CACHE_TTL_MS : AI_FAILURE_CACHE_TTL_MS);
+  }
 
   if (!aiResult) {
     incrementAiMetric('failedCalls');
@@ -2512,10 +2540,11 @@ function resolveActiveSources() {
 
 app.get('/api/health', (req, res) => {
   resetUsageIfNeeded();
+  res.set('Cache-Control', 'no-store');
 
   const aiSelection = resolveRequestAiSelection(req);
   const activeAiMode = aiSelection.mode;
-  const activeAiProvider = aiSelection.provider;
+  const activeAiProvider = aiAccess.authorized(req) && aiAccess.configured ? aiSelection.provider : null;
 
   return res.json({
     status: 'ok',
@@ -2554,8 +2583,10 @@ app.get('/api/health', (req, res) => {
 });
 
 app.get('/api/ai/health', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const authorized = aiAccess.authorized(req);
   const aiSelection = resolveRequestAiSelection(req);
-  const provider = aiSelection.provider;
+  const provider = authorized && aiAccess.configured ? aiSelection.provider : null;
   const model = provider === 'openai'
     ? AI_MODEL
     : provider === 'gemini'
@@ -2567,6 +2598,8 @@ app.get('/api/ai/health', (req, res) => {
     model,
     geminiConfigured: hasGemini,
     openaiConfigured: hasOpenAI,
+    authorized,
+    budgetConfigured: authorized && aiAccess.configured,
     aiEnabled: Boolean(provider),
   });
 });
@@ -2576,10 +2609,12 @@ app.get('/api/ai/health', (req, res) => {
 //Main endpoint
 async function handleThreatsRequest(req, res) {
   resetUsageIfNeeded();
+  res.set('Cache-Control', 'no-store');
 
   const aiSelection = resolveRequestAiSelection(req);
-  const activeAiMode = aiSelection.mode;
-  const cacheKey = getThreatCacheKey(activeAiMode, aiSelection.threshold);
+  const activeAiMode = aiAccess.authorized(req) && aiAccess.configured ? aiSelection.mode : 'off';
+  const threshold = activeAiMode === 'off' ? 70 : aiSelection.threshold;
+  const cacheKey = getThreatCacheKey(activeAiMode, threshold);
 
   if (!ENABLE_ABUSE) warnMissingKeyOnce('abuseipdb', 'ABUSEIPDB_API_KEY');
   if (!ENABLE_SHODAN) warnMissingKeyOnce('shodan', 'SHODAN_API_KEY');
@@ -2601,7 +2636,7 @@ async function handleThreatsRequest(req, res) {
   try {
     let pending = inFlightFetchPromises.get(cacheKey);
     if (!pending) {
-      pending = aggregateThreats(activeAiMode, aiSelection.threshold)
+      pending = aggregateThreats(activeAiMode, threshold)
         .then((aggregated) => {
           const entry = {
             attacks: aggregated.attacks,
@@ -2716,7 +2751,7 @@ app.post('/api/analyze', aiRateLimiter, async (req, res) => {
 
     incrementAiMetric('failedCalls');
     console.warn(`[Analyze] AI returned no result for ${ip} (attempted: ${aiOutcome.attemptedProviders.join(',')})`);
-    return res.status(502).json({
+    return res.status(aiBudgetStatus(aiOutcome?.error?.code) || 502).json({
       error: 'AI classification failed',
       type: 'LOW',
       confidence: 0,
@@ -2791,6 +2826,8 @@ app.post('/api/report', aiRateLimiter, async (req, res) => {
   try {
     const aiSelection = resolveRequestAiSelection(req);
     const aiSummaryResult = await generateAiReportSummary(threat, aiSelection.mode);
+    const budgetStatus = aiBudgetStatus(aiSummaryResult?.reasonCode);
+    if (budgetStatus) return res.status(budgetStatus).json({ error: aiSummaryResult.reasonCode });
 
     const report = buildReport(threat);
     report.ai_summary = aiSummaryResult?.summary

@@ -7,15 +7,24 @@ Object.assign(process.env, {
   IPINFO_API_KEY: '',
   OTX_API_KEY: '',
   SHODAN_API_KEY: '',
-  OPENAI_API_KEY: '',
+  OPENAI_API_KEY: 'test-openai-key',
   GEMINI_API_KEY: 'test-gemini-key',
   AI_PROVIDER: 'gemini',
-  AI_RATE_LIMIT_PER_MIN: '3',
+  AI_RATE_LIMIT_PER_MIN: '12',
   THREATS_RATE_LIMIT_PER_MIN: '2',
   GEMINI_MAX_RPM: '1000',
   GEMINI_MAX_RPD: '10000',
   CORS_ORIGIN: 'http://localhost:5173',
+  AI_ACCESS_TOKEN: 'test-operator-token-at-least-32-characters',
+  UPSTASH_REDIS_REST_URL: 'https://budget.example.test',
+  UPSTASH_REDIS_REST_TOKEN: 'test-budget-store-token',
+  AI_DAILY_BUDGET_MICRO_USD: '1000',
+  AI_CLASSIFY_COST_MICRO_USD: '100',
+  AI_REPORT_COST_MICRO_USD: '300',
+  AI_BUDGET_REDIS_KEY: 'test:shared-ai-budget',
 });
+
+const aiHeaders = { Authorization: `Bearer ${process.env.AI_ACCESS_TOKEN}` };
 
 let api;
 let server;
@@ -27,6 +36,13 @@ const geminiReply = (payload) => ({
   json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }] }),
   text: async () => '',
 });
+
+function stubProvider(provider, reserve = () => ({ ok: true, json: async () => ({ result: 1 }) })) {
+  vi.stubGlobal('fetch', vi.fn((url, options) => {
+    if (url === 'https://budget.example.test/') return reserve(JSON.parse(options.body), options);
+    return provider(url, options);
+  }));
+}
 
 const makeThreat = (overrides = {}) => ({
   sourceIp: '8.8.4.4',
@@ -177,7 +193,7 @@ describe('finalizeAttacks', () => {
 
 describe('AI layer', () => {
   const run = (threat, verdict, threshold = 70) => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(geminiReply(verdict)));
+    stubProvider(vi.fn().mockResolvedValue(geminiReply(verdict)));
     return api.applyOptionalAiLayer(threat, 'gemini', threshold, { explicitRequest: true });
   };
 
@@ -205,7 +221,7 @@ describe('AI layer', () => {
 
   it('does not cache a failure for long: a transient error is retried', async () => {
     const threat = makeThreat({ sourceIp: '1.1.1.4' });
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(Object.assign(new Error('fetch failed'), { name: 'TypeError' })));
+    stubProvider(vi.fn().mockRejectedValue(new TypeError('fetch failed')));
     const failed = await api.applyOptionalAiLayer(threat, 'gemini', 70, { explicitRequest: true });
     expect(failed.ai.used).toBe(false);
     // The failure is cached only briefly, so it must still be present (not a 10 minute blackout) and not crash.
@@ -214,7 +230,7 @@ describe('AI layer', () => {
 
   it('respects the local Gemini free-tier guard and skips the network call', async () => {
     const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
+    stubProvider(fetchMock);
     const now = Date.now();
     api.geminiRateLimit.minuteRequests.push(...Array(api.geminiRateLimit.MAX_RPM).fill(now));
     try {
@@ -228,14 +244,14 @@ describe('AI layer', () => {
   });
 
   it('reports an aborted (timed out) call as a timeout, not a network error', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new DOMException('This operation was aborted', 'AbortError')));
+    stubProvider(vi.fn().mockRejectedValue(new DOMException('This operation was aborted', 'AbortError')));
     const result = await api.applyOptionalAiLayer(makeThreat({ sourceIp: '1.1.1.6' }), 'gemini', 70, { explicitRequest: true });
     expect(result.ai.used).toBe(false);
     expect(result.ai.reasonCode).toBe('timeout');
   });
 
   it('treats a Gemini candidate without text as an upstream error instead of crashing', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+    stubProvider(vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
       json: async () => ({ candidates: [{ content: { parts: [{}] } }] }),
@@ -248,7 +264,7 @@ describe('AI layer', () => {
 
   it('never sends the gemini key in the request URL', async () => {
     const fetchMock = vi.fn().mockResolvedValue(geminiReply({ type: 'SCAN', confidence: 80, reasoning: 'x' }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubProvider(fetchMock);
     await api.applyOptionalAiLayer(makeThreat({ sourceIp: '1.1.1.5' }), 'gemini', 70, { explicitRequest: true });
     const [url, options] = fetchMock.mock.calls[0];
     expect(String(url)).not.toContain('test-gemini-key');
@@ -257,6 +273,17 @@ describe('AI layer', () => {
 });
 
 describe('HTTP surface', () => {
+  it.each(['/api/analyze', '/api/report'])('requires the operator token on %s', async (path) => {
+    const provider = vi.fn();
+    vi.stubGlobal('fetch', provider);
+    for (const headers of [{}, { Authorization: 'Bearer invalid-operator-token' }]) {
+      const result = await request(path, { method: 'POST', headers, body: {} });
+      expect(result.status).toBe(401);
+      expect(result.headers['www-authenticate']).toMatch(/^Bearer/);
+    }
+    expect(provider).not.toHaveBeenCalled();
+  });
+
   it('does not reflect arbitrary origins and sets security headers', async () => {
     const evil = await request('/api/health', { headers: { Origin: 'https://evil.test' } });
     expect(evil.headers['access-control-allow-origin']).toBeUndefined();
@@ -268,11 +295,11 @@ describe('HTTP surface', () => {
   });
 
   it('rejects malformed and oversized bodies without leaking internals', async () => {
-    const bad = await request('/api/report', { method: 'POST', body: '{nope' });
+    const bad = await request('/api/report', { method: 'POST', headers: aiHeaders, body: '{nope' });
     expect(bad.status).toBe(400);
     expect(bad.json).toEqual({ error: 'invalid_json' });
 
-    const big = await request('/api/report', { method: 'POST', body: { threat: 'a'.repeat(20000) } });
+    const big = await request('/api/report', { method: 'POST', headers: aiHeaders, body: { threat: 'a'.repeat(20000) } });
     expect(big.status).toBe(413);
   });
 
@@ -282,22 +309,78 @@ describe('HTTP surface', () => {
     expect(res.json).toEqual({ error: 'not_found' });
   });
 
-  it('rate limits the threats endpoint, whose cache misses fan out to providers', async () => {
-    // Every provider call fails fast, so aggregation never leaves the process.
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed')));
-    const statuses = [];
-    for (let i = 0; i < 3; i += 1) {
-      statuses.push((await request('/api/threats')).status);
-    }
-    expect(statuses.slice(0, 2)).toEqual([200, 200]);
-    expect(statuses[2]).toBe(429);
+  it('keeps the public GET and POST feed rules-only even when OpenAI is requested', async () => {
+    const reserve = vi.fn();
+    const provider = vi.fn(async () => ({ ok: true, json: async () => ({ country_code: 'US', pulse_info: { count: 100 } }) }));
+    stubProvider(provider, reserve);
+    const headers = { 'X-AI-Provider': 'openai' };
+    const first = await request('/api/threats', { headers });
+    const second = await request('/api/threats', { method: 'POST', headers, body: { threshold: 1 } });
+    expect(first.status).toBe(200);
+    expect(first.json.attacks.length).toBeGreaterThan(0);
+    expect(first.json.attacks.every(({ ai }) => !ai.used)).toBe(true);
+    expect(second.status).toBe(200);
+    expect(second.json.cached).toBe(true);
+    expect(first.headers['cache-control']).toBe('no-store');
+    expect((await request('/api/threats')).status).toBe(429);
+    expect(provider.mock.calls.every(([url]) => String(url).startsWith('https://otx.alienvault.com/'))).toBe(true);
+    expect(reserve).not.toHaveBeenCalled();
+  });
+
+  it('uses one budget for both operations and reserves again before provider fallback', async () => {
+    const provider = vi.fn(async () => ({ ok: false, status: 500, text: async () => '' }));
+    const reserve = vi.fn()
+      .mockReturnValueOnce({ ok: true, json: async () => ({ result: 1 }) })
+      .mockReturnValueOnce({ ok: true, json: async () => ({ result: 1 }) })
+      .mockReturnValue({ ok: true, json: async () => ({ result: 0 }) });
+    stubProvider(provider, reserve);
+
+    const analysis = await request('/api/analyze', {
+      method: 'POST', headers: { ...aiHeaders, 'X-AI-Provider': 'auto' }, body: { ip: '8.8.4.4' },
+    });
+    const report = await request('/api/report', {
+      method: 'POST', headers: aiHeaders, body: { threat: { sourceIp: '8.8.4.4' } },
+    });
+    expect(analysis.status).toBe(502);
+    expect(report.status).toBe(429);
+    expect(report.json.error).toBe('ai_budget_exhausted');
+    expect(reserve.mock.calls.map(([command]) => command.slice(3))).toEqual([
+      ['test:shared-ai-budget', 100, 1000], ['test:shared-ai-budget', 100, 1000], ['test:shared-ai-budget', 300, 1000],
+    ]);
+    expect(provider.mock.calls.map(([url]) => new URL(url).hostname)).toEqual([
+      'generativelanguage.googleapis.com', 'api.openai.com',
+    ]);
+  });
+
+  it('never dispatches to a provider when the budget store is unavailable', async () => {
+    const provider = vi.fn();
+    stubProvider(provider, () => { throw new Error('store unavailable'); });
+    const result = await request('/api/analyze', { method: 'POST', headers: aiHeaders, body: { ip: '8.8.8.8' } });
+    expect(result.status).toBe(503);
+    expect(result.json.reasonCode).toBe('ai_budget_unavailable');
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it('serves a cached analysis only to an authorized caller and reserves once', async () => {
+    const provider = vi.fn().mockResolvedValue(geminiReply({ type: 'SCAN', confidence: 90 }));
+    const reserve = vi.fn(() => ({ ok: true, json: async () => ({ result: 1 }) }));
+    stubProvider(provider, reserve);
+    const options = { method: 'POST', headers: aiHeaders, body: { ip: '9.9.9.9' } };
+    const first = await request('/api/analyze', options);
+    const second = await request('/api/analyze', options);
+    const anonymous = await request('/api/analyze', { ...options, headers: {} });
+    expect(first.status).toBe(200);
+    expect(second.json.cached).toBe(true);
+    expect(anonymous.status).toBe(401);
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(provider).toHaveBeenCalledTimes(1);
   });
 
   it('validates input on the paid AI endpoints, then rate limits them', async () => {
     const statuses = [];
     const results = [];
-    for (let i = 0; i < 5; i += 1) {
-      const res = await request('/api/analyze', { method: 'POST', body: { ip: 'not-an-ip' } });
+    for (let i = 0; i < 13; i += 1) {
+      const res = await request('/api/analyze', { method: 'POST', headers: aiHeaders, body: { ip: 'not-an-ip' } });
       statuses.push(res.status);
       results.push(res);
     }

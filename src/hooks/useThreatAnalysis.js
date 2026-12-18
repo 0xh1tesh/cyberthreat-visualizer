@@ -7,7 +7,7 @@ const COOLDOWN_MS = 3000;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, Number(value) || 0));
 
 /** Manual, per-threat AI classification. One request per threat at a time, with a short cooldown. */
-export function useThreatAnalysis(provider) {
+export function useThreatAnalysis(provider, aiToken) {
   const [states, setStates] = useState({});
   const controllers = useRef(new Map());
   const timers = useRef(new Set());
@@ -34,6 +34,7 @@ export function useThreatAnalysis(provider) {
       const data = await apiFetch('/analyze', {
         method: 'POST',
         signal: controller.signal,
+        aiToken,
         headers: {
           'X-AI-Provider': provider,
           'X-AI-Threshold': String(AI_CONFIDENCE_THRESHOLD),
@@ -71,7 +72,7 @@ export function useThreatAnalysis(provider) {
       }, COOLDOWN_MS);
       timers.current.add(timer);
     }
-  }, [provider, patch]);
+  }, [provider, aiToken, patch]);
 
   return { states, analyze };
 }

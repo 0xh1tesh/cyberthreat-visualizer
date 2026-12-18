@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { WarningIcon } from '@phosphor-icons/react';
-import { EmptyState, Section, Stat } from './ui';
+import { Button, EmptyState, Section, Stat } from './ui';
 import { AI_OPTIONS } from './Header';
 import { cn } from '../lib/utils';
 import { CLASS_META, CLASS_ORDER, SEVERITY_BG } from '../lib/palette';
@@ -25,6 +25,8 @@ const providerState = (value) => {
 
 const aiState = (health, aiHealth, provider) => {
   if (provider === 'off') return { label: 'Disabled' };
+  if (aiHealth?.authorized === false) return { label: 'Token required' };
+  if (aiHealth?.budgetConfigured === false) return { label: 'Budget unavailable', issue: 'text-crit' };
   const enabled = typeof aiHealth?.aiEnabled === 'boolean' ? aiHealth.aiEnabled : health?.ai?.enabled;
   if (enabled === undefined) return { label: 'Checking' };
   return enabled ? { label: 'Ready' } : { label: 'No API key', issue: 'text-high' };
@@ -60,7 +62,7 @@ const ConditionScale = ({ level }) => (
   </ol>
 );
 
-const Overview = ({ threats, health, aiHealth, provider, onProviderChange, status }) => {
+const Overview = ({ threats, health, aiHealth, provider, onProviderChange, hasAiToken, onAiTokenChange, status }) => {
   const summary = useMemo(() => {
     const originCounts = new Map();
     let scoreSum = 0;
@@ -163,6 +165,22 @@ const Overview = ({ threats, health, aiHealth, provider, onProviderChange, statu
             {AI_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
         </label>
+
+        <form method="post" className="mt-2 space-y-2 border-t border-rule pt-3" onSubmit={(event) => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          onAiTokenChange(String(new FormData(form).get('aiToken') || '').trim());
+          form.reset();
+        }}>
+          <label className="block text-[13px] text-ink">
+            AI access token
+            <input name="aiToken" type="password" autoComplete="off" required maxLength={128} className="mt-1 w-full border border-rule bg-paper px-2 py-1.5" />
+          </label>
+          <div className="flex gap-2">
+            <Button type="submit">Use token</Button>
+            {hasAiToken && <Button onClick={() => onAiTokenChange('')}>Clear token</Button>}
+          </div>
+        </form>
 
         {health && (usageTotal !== null || health.cacheAge) && (
           <p className="mt-2 border-t border-rule pt-2 text-xs text-ink-mute tabular">

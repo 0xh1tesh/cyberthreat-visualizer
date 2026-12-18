@@ -118,6 +118,16 @@ Copy `server/.env.example` to `server/.env` and populate the values below. The `
 
 See `server/.env.example` for the full list of advanced AI tuning parameters.
 
+### Enable paid AI
+
+The public feed uses the rule engine. To unlock automated AI classification, manual analysis, and AI report summaries, configure the following server settings and enter the operator token under **Overview → Data sources**. The dashboard keeps the token in memory for the page session. API clients send it as `Authorization: Bearer <token>` over HTTPS for deployed instances.
+
+1. Generate `AI_ACCESS_TOKEN` with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"`. Share it only with authorized operators and keep it out of frontend environment variables.
+2. Configure `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` for a persistent, non-evicting Redis database. Every replica of the same deployment must share the database, `AI_BUDGET_REDIS_KEY`, and budget settings. Use a distinct key for each independent deployment. Keep the active key intact when restarting or deploying replicas.
+3. Set `AI_DAILY_BUDGET_MICRO_USD`, `AI_CLASSIFY_COST_MICRO_USD` and `AI_REPORT_COST_MICRO_USD` to positive integers. One dollar is `1000000` micro-USD. For each operation, reserve enough to cover the most expensive enabled model's worst-case input and output, including billed reasoning tokens. Recheck these amounts when changing models, token caps, or pricing. OpenAI output caps are 140 tokens for classification and 280 for reports. Gemini requests set `maxOutputTokens` to 1024 and 2048 respectively. Configure provider-side spending controls where available to cover billing beyond this application's reservations.
+
+Redis atomically reserves the configured amount before each provider attempt, including fallback. Reservations count toward one daily budget across both providers and all replicas, reset at midnight UTC, and are retained if the provider fails or times out. Cache hits do not spend budget. `/api/analyze` and `/api/report` return `401` for missing or invalid operator credentials, `429` when the daily budget is exhausted, and `503` when AI access or the budget store is unavailable. The live feed can continue with rule-based classification.
+
 ---
 
 ##  Features
@@ -180,7 +190,7 @@ npm run lint    # ESLint
 npm run build   # production build
 ```
 
-The server tests blank every provider key before loading the app, so they never call real APIs even if `server/.env` exists. The frontend build and test tooling need Node.js 20.19+ (or 22.12+); the Express server itself runs on Node.js 18+.
+The server tests use fixture credentials and stub outbound requests, so they do not call real APIs even if `server/.env` exists. The frontend build and test tooling need Node.js 20.19+ (or 22.12+). The Express server itself runs on Node.js 18+.
 
 ---
 

@@ -12,7 +12,7 @@ export const HISTORY_WINDOW_MS = 10 * 60 * 1000;
  * after failures, and pause while the tab is hidden.
  * status: 'connecting' | 'live' | 'degraded' | 'stale' | 'offline'
  */
-export function useThreatFeed({ enabled, provider }) {
+export function useThreatFeed({ enabled, provider, aiToken }) {
   const [buffer, setBuffer] = useState({ attacks: [], degraded: false });
   const [health, setHealth] = useState(null);
   const [aiHealth, setAiHealth] = useState(null);
@@ -56,9 +56,9 @@ export function useThreatFeed({ enabled, provider }) {
       inFlight = true;
       try {
         const [threatsResult, healthResult, aiResult] = await Promise.allSettled([
-          apiFetch('/threats', { signal, headers }),
-          apiFetch('/health', { signal, headers }),
-          apiFetch('/ai/health', { signal, headers }),
+          apiFetch('/threats', { signal, headers, aiToken }),
+          apiFetch('/health', { signal, headers, aiToken }),
+          apiFetch('/ai/health', { signal, headers, aiToken }),
         ]);
         if (disposed) return;
 
@@ -125,7 +125,7 @@ export function useThreatFeed({ enabled, provider }) {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [enabled, provider, refreshToken]);
+  }, [enabled, provider, aiToken, refreshToken]);
 
   return { attacks: buffer.attacks, history, health, aiHealth, status, error, lastUpdated, meta, refresh };
 }
