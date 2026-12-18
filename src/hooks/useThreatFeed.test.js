@@ -26,6 +26,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -64,4 +65,31 @@ it('treats a successful HTTP response with an invalid feed shape as unavailable'
 
   await waitFor(() => expect(result.current.status).toBe('offline'));
   expect(result.current.lastUpdated).toBeNull();
+});
+
+it('shows a ready feed while the provider health requests are still pending', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url) => {
+    if (!url.endsWith('/threats')) return new Promise(() => {});
+    return { ok: true, json: async () => ({ attacks: [attack('8.8.4.4')] }) };
+  }));
+
+  const { result } = renderHook(() => useThreatFeed({ enabled: true, provider: 'off' }));
+  await waitFor(() => expect(result.current.status).toBe('live'));
+  expect(result.current.attacks).toHaveLength(1);
+  expect(result.current.health).toBeNull();
+});
+
+it('leaves the connecting state when a feed request exceeds its deadline', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('fetch', vi.fn(async (url, { signal }) => {
+    if (!url.endsWith('/threats')) return { ok: true, json: async () => ({}) };
+    return new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  }));
+
+  const { result } = renderHook(() => useThreatFeed({ enabled: true, provider: 'off' }));
+  await act(() => vi.advanceTimersByTimeAsync(17000));
+  expect(result.current.status).toBe('offline');
+  expect(result.current.error.code).toBe('timeout');
 });

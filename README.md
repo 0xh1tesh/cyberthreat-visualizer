@@ -153,11 +153,9 @@ Redis atomically reserves the configured amount before each provider attempt, in
                        ▼
 ┌──────────────────────────────────────────────────────────────┐
 │              Express Backend  (server/index.js)              │
-│  • Aggregates & deduplicates events                          │
-│  • Rule-based scoring engine                                 │
-│  • AI classification layer (Gemini / OpenAI / off)           │
+│  • Composes the threat feed and AI classification            │
 │  • REST: /api/threats /api/analyze /api/report /api/health   │
-│  • CORS allowlist, rate limiting, input validation           │
+│  • Authorization, CORS, rate limiting, input validation      │
 └──────────────────────┬───────────────────────────────────────┘
                        │ JSON over HTTP
                        ▼
@@ -169,6 +167,15 @@ Redis atomically reserves the configured amount before each provider attempt, in
 └──────────────────────────────────────────────────────────────┘
 ```
 
+| Backend module | Responsibility |
+|---|---|
+| [`threat-providers.js`](server/threat-providers.js) | AbuseIPDB, OTX, Shodan, and IPinfo adapters, provider health, and daily usage counters |
+| [`threat-aggregation.js`](server/threat-aggregation.js) | Candidate rotation, geo enrichment, request coalescing, and optional AI classification |
+| [`threat-scoring.js`](server/threat-scoring.js) | Source weighting, score bands, and deterministic ranking |
+| [`threat-feed.js`](server/threat-feed.js) | Shared refreshes within a process, bounded cache, and request deadlines |
+
+The feed caches snapshots for 60 seconds per AI policy and threshold. A failed or slow refresh can serve a saved snapshot up to five minutes old. An HTTP request waits up to 15 seconds, after which the shared refresh can still complete for subsequent callers. `/api/health` reports cache hits, coalesced requests, stale replies, refresh failures, timeouts, and saturation. The browser refreshes provider health independently of threat data.
+
 ---
 
 ##  Known Limitations
@@ -177,15 +184,15 @@ Redis atomically reserves the configured amount before each provider attempt, in
 - **AI classification requires a valid key** —> With `AI_PROVIDER=auto` and no valid Gemini or OpenAI key configured, the system falls back to rule-based scoring automatically. No error is thrown, but classification depth is reduced.
 - **Attack destinations are not observable** —> Threat feeds report sources, not victims, so every live arc ends at one neutral monitoring node instead of a made-up target country.
 - **Simulation mode is illustrative** —> Scenario routes are hand-authored historical summaries, not telemetry, and are labelled as simulated.
-- **No authentication** —> The API restricts browser origins (CORS), caps request bodies, and rate-limits the paid AI endpoints, but has no user authentication. Do not expose it directly to the public internet; run it locally or behind a reverse proxy with auth.
-- **Single-server architecture** —> The backend is a single Node.js process with no clustering or persistent storage. It is not production-hardened.
+- **Access model** — The rule-based feed is public. Paid AI uses a shared operator token and a Redis spending budget.
+- **Process-local provider state** — Threat snapshots, enrichment, and HTTP rate limits are scoped to each Node.js process. `PROVIDER_USAGE_FILE` can point to a writable persistent volume for a single process's daily provider usage counters. The default is `server/.usage.json`.
 
 ---
 
 ##  Testing & Quality
 
 ```bash
-npm test        # unit and component tests (Vitest); no network or API keys needed
+npm test        # unit, component, and local HTTP tests (Vitest)
 npm run lint    # ESLint
 npm run build   # production build
 ```

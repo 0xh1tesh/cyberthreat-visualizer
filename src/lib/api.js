@@ -12,7 +12,37 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiFetch(path, { signal, method = 'GET', headers = {}, body, aiToken } = {}) {
+function requestDeadline(signal, timeoutMs) {
+  if (!timeoutMs) return { signal, stop: () => {} };
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal.reason);
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(() => controller.abort(new DOMException('The API request timed out.', 'TimeoutError')), timeoutMs);
+  return {
+    signal: controller.signal,
+    stop: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+    },
+  };
+}
+
+export async function apiFetch(path, { signal, method = 'GET', headers = {}, body, aiToken, timeoutMs } = {}) {
+  const deadline = requestDeadline(signal, timeoutMs);
+  try {
+    return await fetchJson(path, { signal: deadline.signal, method, headers, body, aiToken });
+  } finally {
+    deadline.stop();
+  }
+}
+
+function checkCancellation(signal) {
+  if (signal?.reason?.name === 'TimeoutError') throw new ApiError('The API request timed out.', { code: 'timeout' });
+  if (signal?.aborted) throw signal.reason;
+}
+
+async function fetchJson(path, { signal, method, headers, body, aiToken }) {
   let response;
   try {
     response = await fetch(`${API_BASE}${path}`, {
@@ -28,6 +58,7 @@ export async function apiFetch(path, { signal, method = 'GET', headers = {}, bod
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch (err) {
+    checkCancellation(signal);
     if (err?.name === 'AbortError') throw err;
     throw new ApiError('Network error', { code: 'network_error' });
   }
@@ -36,6 +67,7 @@ export async function apiFetch(path, { signal, method = 'GET', headers = {}, bod
   try {
     data = await response.json();
   } catch {
+    checkCancellation(signal);
     data = null;
   }
 

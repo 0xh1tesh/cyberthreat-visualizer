@@ -24,7 +24,6 @@ export default defineConfig({
       output: {
         manualChunks: {
           globe: ['globe.gl', 'three'],
-          charts: ['recharts'],
           motion: ['motion'],
         },
       },

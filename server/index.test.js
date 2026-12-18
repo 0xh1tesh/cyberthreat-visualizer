@@ -1,4 +1,7 @@
 import http from 'node:http';
+import { mkdtempSync, rmSync, rmdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 // Never let tests touch real providers or real keys from server/.env (dotenv does not override these).
@@ -29,6 +32,7 @@ const aiHeaders = { Authorization: `Bearer ${process.env.AI_ACCESS_TOKEN}` };
 let api;
 let server;
 let baseUrl;
+let usageDirectory;
 
 const geminiReply = (payload) => ({
   ok: true,
@@ -78,6 +82,8 @@ const request = (path, { method = 'GET', headers = {}, body } = {}) => new Promi
 beforeAll(async () => {
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
+  usageDirectory = mkdtempSync(join(tmpdir(), 'threat-feed-test-'));
+  vi.stubEnv('PROVIDER_USAGE_FILE', join(usageDirectory, '.usage.json'));
   api = await import('./index.js');
   server = api.app.listen(0);
   await new Promise((resolve) => server.once('listening', resolve));
@@ -86,6 +92,11 @@ beforeAll(async () => {
 
 afterAll(() => {
   server?.close();
+  if (usageDirectory) {
+    rmSync(join(usageDirectory, '.usage.json'), { force: true });
+    rmdirSync(usageDirectory);
+  }
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -322,6 +333,8 @@ describe('HTTP surface', () => {
     expect(second.status).toBe(200);
     expect(second.json.cached).toBe(true);
     expect(first.headers['cache-control']).toBe('no-store');
+    const health = await request('/api/health');
+    expect(health.json.threatFeed).toMatchObject({ freshHits: 1, refreshes: 1, inFlight: 0 });
     expect((await request('/api/threats')).status).toBe(429);
     expect(provider.mock.calls.every(([url]) => String(url).startsWith('https://otx.alienvault.com/'))).toBe(true);
     expect(reserve).not.toHaveBeenCalled();

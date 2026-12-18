@@ -1,5 +1,4 @@
-import React, { useMemo } from 'react';
-import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import React, { Component, Suspense, lazy, useMemo } from 'react';
 import { EmptyState, Section, Swatch } from './ui';
 import { useNow } from '../hooks/useNow';
 import { CLASS_META, CLASS_ORDER } from '../lib/palette';
@@ -8,27 +7,22 @@ import { cn } from '../lib/utils';
 const BUCKET_MS = 30 * 1000;
 const BUCKET_COUNT = 20;
 
-const axisTick = (colors) => ({ fill: colors.inkMute, fontSize: 11, fontFamily: 'Archivo Variable, sans-serif' });
+const ObservationBars = lazy(() => import('./AnalyticsCharts').then(({ ObservationBars }) => ({ default: ObservationBars })));
+const PhaseBars = lazy(() => import('./AnalyticsCharts').then(({ PhaseBars }) => ({ default: PhaseBars })));
 
-const ChartTooltip = ({ active, payload, label, unit = 'observations' }) => {
-  if (!active || !payload?.length) return null;
-  const rows = payload.filter((item) => item.value > 0);
-  return (
-    <div className="min-w-36 border border-ink bg-sheet px-3 py-2 text-xs shadow-[0_10px_28px_-12px_rgb(0_0_0/0.35)]">
-      <p className="condensed mb-1 text-sm font-bold text-ink">{label}</p>
-      {rows.length === 0 && <p className="text-ink-mute">No {unit}</p>}
-      {rows.map((item) => (
-        <p key={item.dataKey} className="flex items-center justify-between gap-4 text-ink-soft">
-          <span className="flex items-center gap-1.5">
-            {CLASS_META[item.dataKey] && <Swatch classification={item.dataKey} />}
-            {item.name}
-          </span>
-          <span className="tabular text-ink">{item.value}</span>
-        </p>
-      ))}
-    </div>
-  );
-};
+class ChartBoundary extends Component {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed
+      ? <p role="status" className="py-2 text-sm text-ink-mute">Chart unavailable.</p>
+      : this.props.children;
+  }
+}
 
 const Legend = () => (
   <ul className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Severity key">
@@ -53,7 +47,7 @@ export const ObservationsTimeline = ({ observations, colors, className }) => {
       };
     });
     observations.forEach((observation) => {
-      const age = now - observation.timestamp;
+      const age = Math.max(0, now - observation.timestamp);
       const index = BUCKET_COUNT - 1 - Math.floor(age / BUCKET_MS);
       const key = String(observation.classification).toUpperCase();
       if (index >= 0 && index < BUCKET_COUNT && key in buckets[index]) buckets[index][key] += 1;
@@ -73,18 +67,13 @@ export const ObservationsTimeline = ({ observations, colors, className }) => {
       {total === 0 ? (
         <EmptyState title="No observations yet" className="h-full justify-center py-0">Results appear here as threats are refreshed.</EmptyState>
       ) : (
-        <div role="img" aria-label={`${total} threat observations in the last 10 minutes, stacked by severity`} className="h-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={data} margin={{ top: 6, right: 0, left: -26, bottom: 0 }} barCategoryGap={2}>
-              <XAxis dataKey="tick" tick={axisTick(colors)} tickLine={false} axisLine={{ stroke: colors.ink }} interval={3} />
-              <YAxis allowDecimals={false} tick={axisTick(colors)} tickLine={false} axisLine={false} tickCount={3} />
-              <Tooltip content={<ChartTooltip />} cursor={{ fill: colors.rule, fillOpacity: 0.45 }} />
-              {[...CLASS_ORDER].reverse().map((key) => (
-                <Bar key={key} dataKey={key} name={CLASS_META[key].label} stackId="a" fill={colors[CLASS_META[key].tone]} stroke={colors.paper} strokeWidth={1} isAnimationActive={false} />
-              ))}
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+        <ChartBoundary>
+          <div role="img" aria-label={`${total} threat observations in the last 10 minutes, stacked by severity`} className="h-full">
+            <Suspense fallback={null}>
+              <ObservationBars data={data} colors={colors} />
+            </Suspense>
+          </div>
+        </ChartBoundary>
       )}
     </Section>
   );
@@ -145,20 +134,13 @@ export const PhaseIntensity = ({ steps, stepIndex, onSelect, colors, className }
 
   return (
     <Section title="Mean threat score by phase" className={className} bodyClassName="h-[calc(100%-42px)] min-h-[110px]">
-      <div role="img" aria-label="Average simulated threat score for each scenario phase; select a bar to jump to that phase" className="h-full">
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={data} margin={{ top: 6, right: 0, left: -26, bottom: 0 }} barCategoryGap={6}>
-            <XAxis dataKey="index" tickFormatter={(value) => value + 1} tick={axisTick(colors)} tickLine={false} axisLine={{ stroke: colors.ink }} />
-            <YAxis domain={[0, 100]} ticks={[0, 50, 100]} tick={axisTick(colors)} tickLine={false} axisLine={false} />
-            <Tooltip content={<ChartTooltip unit="data" />} labelFormatter={(value) => data[value]?.title} cursor={{ fill: colors.rule, fillOpacity: 0.45 }} />
-            <Bar dataKey="score" name="Mean score" isAnimationActive={false} onClick={(entry) => onSelect(entry.index)}>
-              {data.map((entry) => (
-                <Cell key={entry.index} fill={entry.index === stepIndex ? colors.ink : colors.rule} cursor="pointer" />
-              ))}
-            </Bar>
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
+      <ChartBoundary>
+        <div role="img" aria-label="Average simulated threat score for each scenario phase; select a bar to jump to that phase" className="h-full">
+          <Suspense fallback={null}>
+            <PhaseBars data={data} stepIndex={stepIndex} onSelect={onSelect} colors={colors} />
+          </Suspense>
+        </div>
+      </ChartBoundary>
     </Section>
   );
 };

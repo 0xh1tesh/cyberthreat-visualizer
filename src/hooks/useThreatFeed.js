@@ -4,6 +4,8 @@ import { mergeAttackBuffer, normalizeAttackBatch } from '../lib/threat-normalize
 
 export const POLL_INTERVAL_MS = 8000;
 const MAX_BACKOFF_MS = 60000;
+const FEED_TIMEOUT_MS = 17000;
+const HEALTH_TIMEOUT_MS = 4000;
 export const AI_CONFIDENCE_THRESHOLD = 70;
 export const HISTORY_WINDOW_MS = 10 * 60 * 1000;
 
@@ -39,12 +41,26 @@ export function useThreatFeed({ enabled, provider, aiToken }) {
     let failures = 0;
     let inFlight = false;
     let disposed = false;
+    const pendingHealth = new Set();
 
     const schedule = (delay) => {
       if (disposed) return;
       clearTimeout(timer);
       timer = setTimeout(tick, delay);
     };
+
+    async function pollHealth(path, update) {
+      if (pendingHealth.has(path)) return;
+      pendingHealth.add(path);
+      try {
+        const data = await apiFetch(path, { signal, headers, aiToken, timeoutMs: HEALTH_TIMEOUT_MS });
+        if (!disposed) update(data);
+      } catch {
+        // A health failure leaves the most recent provider status visible.
+      } finally {
+        pendingHealth.delete(path);
+      }
+    }
 
     async function tick() {
       if (disposed || inFlight) return;
@@ -54,19 +70,11 @@ export function useThreatFeed({ enabled, provider, aiToken }) {
       }
 
       inFlight = true;
+      void pollHealth('/health', setHealth);
+      void pollHealth('/ai/health', setAiHealth);
       try {
-        const [threatsResult, healthResult, aiResult] = await Promise.allSettled([
-          apiFetch('/threats', { signal, headers, aiToken }),
-          apiFetch('/health', { signal, headers, aiToken }),
-          apiFetch('/ai/health', { signal, headers, aiToken }),
-        ]);
+        const data = await apiFetch('/threats', { signal, headers, aiToken, timeoutMs: FEED_TIMEOUT_MS });
         if (disposed) return;
-
-        if (healthResult.status === 'fulfilled') setHealth(healthResult.value);
-        if (aiResult.status === 'fulfilled') setAiHealth(aiResult.value);
-
-        if (threatsResult.status === 'rejected') throw threatsResult.reason;
-        const data = threatsResult.value;
         if (!Array.isArray(data?.attacks)) {
           throw new ApiError('The API returned an invalid threat feed.', { code: 'invalid_response' });
         }
