@@ -390,12 +390,14 @@ const GlobeView = ({
   }, [selectedId, arcs, currentStep]);
 
   return (
-    <div
-      className="relative h-full w-full overflow-hidden"
-      role="img"
-      aria-label={`Globe showing ${arcs.length} threat route${arcs.length === 1 ? '' : 's'}`}
-    >
-      <div ref={containerRef} className="absolute inset-0" />
+    <div className="relative h-full w-full overflow-hidden">
+      <div
+        ref={containerRef}
+        className="absolute inset-0"
+        role="img"
+        aria-hidden={phase !== 'ready'}
+        aria-label={`Globe showing ${arcs.length} threat route${arcs.length === 1 ? '' : 's'}`}
+      />
 
       {phase === 'loading' && (
         <div className="absolute inset-0 grid place-items-center text-[13px] text-ink-mute" role="status">

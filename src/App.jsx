@@ -96,7 +96,7 @@ const App = () => {
     return feed.attacks.filter((attack) => String(attack.classification).toUpperCase() === filter);
   }, [live, sim.arcs, feed.attacks, filter]);
 
-  const allLiveThreats = useMemo(() => feed.attacks.map(toNewThreat), [feed.attacks]);
+  const feedThreats = useMemo(() => feed.attacks.map(toNewThreat), [feed.attacks]);
 
   const handleModeChange = useCallback((next) => {
     if (next === mode) return;
@@ -119,7 +119,7 @@ const App = () => {
   const feedNode = (
     <ThreatFeed
       className="flex h-full min-h-0 flex-col"
-      threats={live ? allLiveThreats : []}
+      threats={live ? feedThreats : []}
       status={feed.status}
       filter={filter}
       onFilterChange={setFilter}
@@ -136,7 +136,7 @@ const App = () => {
 
   const overviewNode = live ? (
     <Overview
-      threats={allLiveThreats}
+      threats={feedThreats}
       health={feed.health}
       aiHealth={feed.aiHealth}
       provider={provider}
@@ -152,13 +152,17 @@ const App = () => {
   const analyticsNode = live ? (
     <div className="grid min-h-0 grid-cols-1 gap-6 sm:grid-cols-[minmax(0,1fr)_220px]">
       <ObservationsTimeline observations={feed.history} colors={colors} className="h-[190px]" />
-      <ClassMix threats={allLiveThreats} className="hidden sm:block" />
+      <ClassMix threats={feedThreats} className="hidden sm:block" />
     </div>
   ) : (
     <PhaseIntensity steps={sim.steps} stepIndex={sim.stepIndex} onSelect={sim.goToStep} colors={colors} className="h-[190px]" />
   );
 
   const otherScenario = Object.values(SIM_SCENARIOS).find((item) => item.key !== sim.scenario);
+  const canRetryFeed = feed.status === 'offline' || feed.status === 'stale';
+  const showFeedNotice = live && (canRetryFeed || feed.status === 'degraded');
+  const feedNotice = feed.status === 'stale' ? 'Threat refresh failed.' : 'Feed unavailable.';
+  const savedFeedDetail = feed.meta.degraded ? 'Showing saved sample IPs.' : 'Showing the last known data.';
 
   const globe = (
     <figure className="relative min-h-[320px] flex-1" style={{ containerType: 'size' }}>
@@ -180,11 +184,11 @@ const App = () => {
 
       <figcaption className="pointer-events-none absolute inset-x-0 top-0 max-w-[46ch]">
         <p className="condensed text-[24px] leading-7 font-bold text-ink">
-          {live ? 'Where hostile traffic is coming from' : `${sim.scenarioMeta.title}, replayed`}
+          {live ? (feed.meta.degraded ? 'Sample IP origins' : 'Where hostile traffic is coming from') : `${sim.scenarioMeta.title}, replayed`}
         </p>
         <p className="mt-1 text-[13px] leading-5 text-ink-mute">
           {live
-            ? 'The highest-scoring sources from the latest refresh, each routed to the monitoring node.'
+            ? 'The highest-scoring sources, each routed to the monitoring node.'
             : sim.currentStep ? `Phase ${sim.stepIndex + 1} of ${sim.steps.length}: ${sim.currentStep.title}` : 'Select a phase to begin.'}
         </p>
       </figcaption>
@@ -193,25 +197,6 @@ const App = () => {
         {!live && (
           <Banner icon={GlobeHemisphereWestIcon} lead="Simulation.">
             A historical scenario replay with illustrative routes, not live telemetry.
-          </Banner>
-        )}
-        {live && feed.status === 'offline' && (
-          <Banner
-            tone="alert"
-            icon={WifiSlashIcon}
-            lead="Cannot reach the API."
-            action={(
-              <Button variant="alert" onClick={feed.refresh}>
-                <ArrowClockwiseIcon size={13} aria-hidden="true" /> Retry
-              </Button>
-            )}
-          >
-            {feed.attacks.length > 0 ? 'Showing the last known data.' : 'Retrying automatically.'}
-          </Banner>
-        )}
-        {live && feed.status === 'degraded' && (
-          <Banner tone="warn" icon={WarningIcon} lead="Limited data:">
-            {describeDegraded(feed.meta.degradedReason)}, so sample IPs are shown.
           </Banner>
         )}
       </div>
@@ -263,12 +248,37 @@ const App = () => {
           onToggleTheme={toggleTheme}
         />
 
+        {showFeedNotice && (
+          <div className="shrink-0 border-b border-rule px-4 py-1 sm:px-5">
+            {canRetryFeed ? (
+              <Banner
+                tone="alert"
+                icon={WifiSlashIcon}
+                lead={feedNotice}
+                action={(
+                  <Button variant="alert" onClick={feed.refresh}>
+                    <ArrowClockwiseIcon size={13} aria-hidden="true" /> Retry
+                  </Button>
+                )}
+              >
+                {feed.attacks.length > 0 ? savedFeedDetail : 'Retrying automatically.'}
+              </Banner>
+            ) : (
+              <Banner tone="warn" icon={WarningIcon} lead="Showing sample IPs.">
+                Live collection is limited because {describeDegraded(feed.meta.degradedReason)}.
+              </Banner>
+            )}
+          </div>
+        )}
+
         <main
+          tabIndex={layout === 'compact' && compactView === 'globe' ? 0 : undefined}
           className={cn(
             'min-h-0 flex-1',
             layout === 'wide' && 'grid grid-cols-[320px_minmax(0,1fr)_390px] divide-x divide-rule',
             layout === 'medium' && 'grid grid-cols-[minmax(0,1fr)_340px] divide-x divide-rule',
             layout === 'compact' && 'flex flex-col',
+            layout === 'compact' && compactView === 'globe' && 'scroll-thin overflow-y-auto',
           )}
         >
           {layout === 'wide' && (
@@ -276,7 +286,7 @@ const App = () => {
           )}
 
           {(layout !== 'compact' || compactView === 'globe') && (
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 px-4 py-4 sm:px-6 sm:py-5">
+            <div className={cn('flex min-w-0 flex-col gap-5 px-4 py-4 sm:px-6 sm:py-5', layout === 'compact' ? 'flex-auto shrink-0' : 'min-h-0 flex-1')}>
               {globe}
               <div className="shrink-0">{analyticsNode}</div>
             </div>

@@ -13,10 +13,14 @@ const StatusBar = ({ mode, status, lastUpdated, meta, count }) => {
   const live = mode === 'live';
 
   let note = 'Synthetic replay of a historical incident.';
-  if (live && status === 'offline') note = 'Disconnected from the API.';
-  else if (live) {
-    note = lastUpdated ? `Updated ${formatAge(now - lastUpdated)}.` : 'Waiting for the first refresh.';
-    if (meta.cached) note += ' Served from cache.';
+  if (live) {
+    const age = lastUpdated === null ? null : formatAge(now - lastUpdated);
+    if (status === 'offline') note = age ? `Feed unavailable. Last updated ${age}.` : 'Feed unavailable.';
+    else if (status === 'stale') note = age ? `Saved feed from ${age}.` : 'Showing saved data.';
+    else {
+      note = age ? `Updated ${age}.` : 'Waiting for the first refresh.';
+      if (meta.cached) note += ' Served from cache.';
+    }
   }
 
   return (

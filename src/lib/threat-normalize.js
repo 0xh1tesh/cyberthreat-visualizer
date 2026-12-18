@@ -567,7 +567,7 @@ export const toNewThreat = (attack) => ({
   },
   intensity: attack.intensity,
   timestamp: new Date(attack.timestamp),
-  source: attack.synthetic ? 'SIM' : attack.provider === 'seed' ? 'SEED' : 'API',
+  source: attack.synthetic ? 'SIM' : (attack.sample || attack.provider === 'seed') ? 'SEED' : 'API',
   synthetic: Boolean(attack.synthetic),
   sourceCity: attack.sourceCity,
 });

@@ -3,6 +3,7 @@ import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 
 import { EmptyState, Section, Swatch } from './ui';
 import { useNow } from '../hooks/useNow';
 import { CLASS_META, CLASS_ORDER } from '../lib/palette';
+import { cn } from '../lib/utils';
 
 const BUCKET_MS = 30 * 1000;
 const BUCKET_COUNT = 20;
@@ -66,8 +67,8 @@ export const ObservationsTimeline = ({ observations, colors, className }) => {
     <Section
       title="Observations, last 10 minutes"
       action={<Legend />}
-      className={className}
-      bodyClassName="h-[calc(100%-42px)] min-h-[110px]"
+      className={cn('flex flex-col', className)}
+      bodyClassName="min-h-[110px] flex-1"
     >
       {total === 0 ? (
         <EmptyState title="No observations yet" className="h-full justify-center py-0">Results appear here as threats are refreshed.</EmptyState>

@@ -249,6 +249,7 @@ const ReportDialog = ({ threat, onClose, aiProvider }) => {
                   </button>
                 )}
                 {threat.synthetic && <Tag>Simulated</Tag>}
+                {threat.source === 'SEED' && <Tag tone="alert">Sample IP</Tag>}
               </div>
             </div>
             <div className="shrink-0 text-right">

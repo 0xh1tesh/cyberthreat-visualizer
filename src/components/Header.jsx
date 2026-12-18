@@ -19,7 +19,8 @@ const AI_OPTIONS = [
 const STATUS_META = {
   connecting: { label: 'Connecting', live: false, tone: 'text-ink-mute' },
   live: { label: 'Live', live: true, tone: 'text-ink' },
-  degraded: { label: 'Limited data', live: true, tone: 'text-high' },
+  degraded: { label: 'Sample data', live: false, tone: 'text-crit' },
+  stale: { label: 'Stale data', live: false, tone: 'text-crit' },
   offline: { label: 'Offline', live: false, tone: 'text-crit' },
   simulation: { label: 'Replay', live: false, tone: 'text-ink-mute' },
 };

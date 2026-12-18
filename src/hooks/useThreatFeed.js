@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { apiFetch, isAbortError } from '../lib/api';
+import { ApiError, apiFetch, isAbortError } from '../lib/api';
 import { mergeAttackBuffer, normalizeAttackBatch } from '../lib/threat-normalize';
 
 export const POLL_INTERVAL_MS = 8000;
@@ -10,10 +10,10 @@ export const HISTORY_WINDOW_MS = 10 * 60 * 1000;
 /**
  * Polls the threat API. Requests never overlap, are aborted on change/unmount, back off
  * after failures, and pause while the tab is hidden.
- * status: 'connecting' | 'live' | 'degraded' | 'offline'
+ * status: 'connecting' | 'live' | 'degraded' | 'stale' | 'offline'
  */
 export function useThreatFeed({ enabled, provider }) {
-  const [attacks, setAttacks] = useState([]);
+  const [buffer, setBuffer] = useState({ attacks: [], degraded: false });
   const [health, setHealth] = useState(null);
   const [aiHealth, setAiHealth] = useState(null);
   const [status, setStatus] = useState('connecting');
@@ -65,36 +65,44 @@ export function useThreatFeed({ enabled, provider }) {
         if (healthResult.status === 'fulfilled') setHealth(healthResult.value);
         if (aiResult.status === 'fulfilled') setAiHealth(aiResult.value);
 
-        if (threatsResult.status === 'fulfilled') {
-          const data = threatsResult.value;
-          const incoming = normalizeAttackBatch(data?.attacks);
-          setAttacks((previous) => mergeAttackBuffer(previous, incoming));
-          // Cached replies repeat the previous cycle, so only fresh cycles count as new observations.
-          if (!data?.cached) {
-            const observedAt = Date.now();
-            setHistory((previous) => [
-              ...previous.filter((item) => observedAt - item.timestamp <= HISTORY_WINDOW_MS),
-              ...incoming.map((attack) => ({ timestamp: observedAt, classification: attack.classification })),
-            ]);
-          }
-          setMeta({
-            cached: Boolean(data?.cached),
-            degraded: Boolean(data?.degraded),
-            degradedReason: data?.degradedReason || null,
-          });
-          setStatus(data?.degraded ? 'degraded' : 'live');
-          setError(null);
-          setLastUpdated(Date.now());
-          failures = 0;
-        } else {
-          const reason = threatsResult.reason;
-          if (isAbortError(reason)) return;
-          failures += 1;
-          setStatus('offline');
-          setError(reason);
-          // Expire stale data even while offline so old arcs do not linger forever.
-          setAttacks((previous) => mergeAttackBuffer(previous, []));
+        if (threatsResult.status === 'rejected') throw threatsResult.reason;
+        const data = threatsResult.value;
+        if (!Array.isArray(data?.attacks)) {
+          throw new ApiError('The API returned an invalid threat feed.', { code: 'invalid_response' });
         }
+
+        const observedAt = Date.now();
+        const stale = Boolean(data.stale);
+        const cached = Boolean(data.cached) || stale;
+        const degraded = Boolean(data.degraded);
+        const cacheAge = data.cacheAgeMs;
+        const incoming = normalizeAttackBatch(data.attacks);
+        const snapshot = degraded ? incoming.map((attack) => ({ ...attack, sample: true })) : incoming;
+        setBuffer((previous) => ({
+          attacks: mergeAttackBuffer(previous.degraded === degraded ? previous.attacks : [], snapshot),
+          degraded,
+        }));
+
+        if (!cached && !degraded) {
+          setHistory((previous) => [
+            ...previous.filter((item) => observedAt - item.timestamp <= HISTORY_WINDOW_MS),
+            ...incoming.map((attack) => ({ timestamp: observedAt, classification: attack.classification })),
+          ]);
+        }
+
+        setMeta({ cached, degraded, degradedReason: data.degradedReason || null });
+        setStatus(stale ? 'stale' : degraded ? 'degraded' : 'live');
+        setError(null);
+        setLastUpdated((previous) => Number.isFinite(cacheAge)
+          ? observedAt - Math.max(0, cacheAge)
+          : cached ? previous : observedAt);
+        failures = stale ? failures + 1 : 0;
+      } catch (reason) {
+        if (disposed || isAbortError(reason)) return;
+        failures += 1;
+        setStatus('offline');
+        setError(reason);
+        setBuffer((previous) => ({ ...previous, attacks: mergeAttackBuffer(previous.attacks, []) }));
       } finally {
         inFlight = false;
         const delay = failures === 0
@@ -119,5 +127,5 @@ export function useThreatFeed({ enabled, provider }) {
     };
   }, [enabled, provider, refreshToken]);
 
-  return { attacks, history, health, aiHealth, status, error, lastUpdated, meta, refresh };
+  return { attacks: buffer.attacks, history, health, aiHealth, status, error, lastUpdated, meta, refresh };
 }
