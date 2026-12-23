@@ -47,3 +47,6 @@ coverage/
 
 # ── Local Claude Code settings ────────────────────────────────
 .claude/
+
+# Local preview request timestamps
+server/.local-gemini.json*

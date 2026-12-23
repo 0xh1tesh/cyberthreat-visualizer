@@ -1,5 +1,4 @@
 import React, { memo } from 'react';
-import { motion } from 'motion/react';
 import { CircleNotchIcon } from '@phosphor-icons/react';
 import { Button, Swatch, Tag } from './ui';
 import { cn } from '../lib/utils';
@@ -35,7 +34,7 @@ const ThreatCard = ({
   const partial = !threat.synthetic && hasDegradedData(threat.sources) && threat.score >= 50;
   const loading = analysis?.status === 'loading';
   const coolingDown = Number(analysis?.cooldownUntil || 0) > 0;
-  const canAnalyze = Boolean(threat.origin.ip) && !threat.synthetic;
+  const canAnalyze = Boolean(onAnalyze && threat.origin.ip) && !threat.synthetic && threat.source !== 'SEED';
   const aiLabel = getAiProviderLabel(threat.ai);
   const abuse = getSignalDisplayMeta(threat.signals?.abuseScore, 'abuseipdb', threat.sources);
   const otx = getSignalDisplayMeta(threat.signals?.otxHits, 'otx', threat.sources);
@@ -43,12 +42,7 @@ const ThreatCard = ({
   const city = threat.sourceCity && threat.sourceCity !== 'Unknown' ? threat.sourceCity : null;
 
   return (
-    <motion.li
-      layout="position"
-      initial={{ opacity: 0, y: -6 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0 }}
-      transition={{ type: 'spring', stiffness: 380, damping: 34 }}
+    <li
       onMouseEnter={() => onHover(threat.id)}
       onMouseLeave={() => onHover(null)}
       onFocus={() => onHover(threat.id)}
@@ -59,9 +53,9 @@ const ThreatCard = ({
         type="button"
         onClick={() => onSelect(threat.id)}
         aria-expanded={selected}
-        className="grid w-full grid-cols-[3rem_minmax(0,1fr)_auto] items-start gap-x-3 px-2 py-2.5 text-left"
+        className="feed-entry grid w-full grid-cols-[2.4rem_minmax(0,1fr)_auto] items-start gap-x-2 px-1 py-1.5 text-left"
       >
-        <span className={cn('condensed text-[30px] leading-8 font-semibold tabular', meta.rank === 3 ? 'text-crit' : 'text-ink')}>
+        <span className="condensed text-[21px] leading-8 font-medium tabular text-ink-soft">
           {getSignalValue(threat.score)}
         </span>
         <span className="min-w-0">
@@ -80,18 +74,23 @@ const ThreatCard = ({
             {threat.timestamp.toLocaleTimeString([], timeFormat)}
           </time>
         </span>
+        <span className="row-signals col-span-2 col-start-2">
+          <span title={abuse.tooltip}>Abuse <b>{abuse.text}</b></span>
+          <span title={otx.tooltip}>OTX <b>{otx.text}</b></span>
+          <span title={ports.tooltip}>Ports <b>{ports.text}</b></span>
+          {partial && <span className="text-high" title={getDegradedDataTooltip(threat.sources)}>Partial</span>}
+        </span>
       </button>
 
-      {(threat.synthetic || threat.source === 'SEED' || partial) && (
-        <div className="-mt-1 flex flex-wrap gap-1.5 pr-2 pb-2.5 pl-[4.25rem]">
+      {(threat.synthetic || threat.source === 'SEED') && (
+        <div className="-mt-1 flex flex-wrap gap-1.5 pr-2 pb-2.5 pl-2 sm:pl-12">
           {threat.synthetic && <Tag>Simulated</Tag>}
           {threat.source === 'SEED' && <Tag tone="alert" title="Fallback sample IP, not from the live blacklist">Sample</Tag>}
-          {partial && <Tag tone="alert" title={getDegradedDataTooltip(threat.sources)}>Partial data</Tag>}
         </div>
       )}
 
       {selected && (
-        <div className="space-y-3 pr-2 pb-3 pl-[4.25rem]">
+        <div className="feed-details space-y-3 pr-2 pb-3 pl-2 sm:pl-12">
           <dl className="grid grid-cols-3 divide-x divide-rule border-y border-rule py-2 [&>div]:px-3 [&>div:first-child]:pl-0">
             <SignalCell label="Abuse score" meta={abuse} />
             <SignalCell label="OTX hits" meta={otx} />
@@ -105,7 +104,7 @@ const ThreatCard = ({
           </p>
 
           {analysis?.status === 'done' && analysis.result && (
-            <p className="border-l-2 border-ink pl-3 text-[12.5px] leading-5 text-ink">
+            <p role="status" className="analysis-result text-[12.5px] leading-5 text-ink">
               <span className="font-semibold">
                 Manual analysis: {classMeta(analysis.result.type).label}, {Math.round(analysis.result.confidence)}% ({analysis.result.provider})
               </span>
@@ -116,7 +115,7 @@ const ThreatCard = ({
             <p role="alert" className="text-[12.5px] text-crit">{analysis.error}</p>
           )}
 
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button variant="solid" onClick={() => onReport(threat)}>Open report</Button>
             {canAnalyze && (
               <Button onClick={() => onAnalyze(threat)} disabled={loading || coolingDown}>
@@ -127,7 +126,7 @@ const ThreatCard = ({
           </div>
         </div>
       )}
-    </motion.li>
+    </li>
   );
 };
 

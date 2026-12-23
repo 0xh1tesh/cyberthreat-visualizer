@@ -56,7 +56,10 @@ export function useThreatFeed({ enabled, provider, aiToken }) {
         const data = await apiFetch(path, { signal, headers, aiToken, timeoutMs: HEALTH_TIMEOUT_MS });
         if (!disposed) update(data);
       } catch {
-        // A health failure leaves the most recent provider status visible.
+        if (!disposed && path === '/health') {
+          setHealth(previous => ({ ...previous, stale: true }));
+        }
+        if (!disposed && path === '/ai/health') setAiHealth(null);
       } finally {
         pendingHealth.delete(path);
       }
@@ -84,12 +87,17 @@ export function useThreatFeed({ enabled, provider, aiToken }) {
         const cached = Boolean(data.cached) || stale;
         const degraded = Boolean(data.degraded);
         const cacheAge = data.cacheAgeMs;
-        const incoming = normalizeAttackBatch(data.attacks);
+        const incoming = normalizeAttackBatch(data.attacks).filter(attack => !attack.synthetic);
         const snapshot = degraded ? incoming.map((attack) => ({ ...attack, sample: true })) : incoming;
-        setBuffer((previous) => ({
-          attacks: mergeAttackBuffer(previous.degraded === degraded ? previous.attacks : [], snapshot),
-          degraded,
-        }));
+        setBuffer(previous => {
+          const current = previous.degraded === degraded ? previous.attacks : [];
+          const attacks = mergeAttackBuffer(current, snapshot);
+          // Compare only the bounded display buffer. A cached response may still
+          // differ after a policy change, expiry or a switch to sample data.
+          if (cached && previous.degraded === degraded &&
+              JSON.stringify(previous.attacks) === JSON.stringify(attacks)) return previous;
+          return { attacks, degraded };
+        });
 
         if (!cached && !degraded) {
           setHistory((previous) => [

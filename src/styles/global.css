@@ -1,14 +1,10 @@
 @import "@fontsource-variable/archivo/wdth.css";
+@import "@fontsource-variable/space-grotesk";
 @import "@fontsource/ibm-plex-mono/400.css";
 @import "@fontsource/ibm-plex-mono/500.css";
 @import "tailwindcss";
 
-/*
-  A printed briefing, not a cockpit. Neutral paper and ink carry the interface; the only hue is
-  the severity ramp (one vermilion hue, light to dark = low to critical), so colour always means
-  "threat". Corners are square everywhere; the one circle on the page is the live indicator.
-  The ramp and neutrals are mirrored in src/lib/palette.js for WebGL and SVG consumers.
-*/
+/* Keep surface and severity tokens aligned with the WebGL and chart palette. */
 @theme {
   --font-sans: "Archivo Variable", "Helvetica Neue", Arial, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Code", monospace;
@@ -21,52 +17,224 @@
   --color-ink-soft: #55554f;
   --color-ink-mute: #6b6b65;
 
-  --color-low: #d79b8e;
-  --color-med: #d4705b;
-  --color-high: #c6442b;
-  --color-crit: #a62407;
+  --color-low: #577381;
+  --color-med: #6b6e42;
+  --color-high: #925c2e;
+  --color-crit: #95483e;
 
   --radius-sm: 0;
-  --radius-md: 0;
-  --radius-lg: 0;
-  --radius-xl: 0;
+  --radius-md: 6px;
+  --radius-lg: 9px;
+  --radius-xl: 12px;
 
   --animate-live: live 2.4s ease-in-out infinite;
 }
 
-/* Night edition: the same ramp re-stepped so the most severe class is the brightest mark. */
-@media screen and (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --color-paper: #141413;
-    --color-sheet: #1c1c1a;
-    --color-wash: #252523;
-    --color-rule: #33332f;
-    --color-ink: #ecebe6;
-    --color-ink-soft: #b3b2ab;
-    --color-ink-mute: #8e8d86;
-    --color-low: #91655b;
-    --color-med: #c76c58;
-    --color-high: #ef755c;
-    --color-crit: #ff9077;
+@media screen {
+  :root[data-theme="dark"] {
+    --color-paper: #111213;
+    --color-sheet: #1a1b1d;
+    --color-wash: #2a2c2f;
+    --color-rule: #343639;
+    --color-ink: #d7d7d4;
+    --color-ink-soft: #b9bbbc;
+    --color-ink-mute: #999da1;
+    --color-low: #88a2b2;
+    --color-med: #adad84;
+    --color-high: #c9a170;
+    --color-crit: #d18173;
     color-scheme: dark;
   }
 }
 
-@media screen {
-  :root[data-theme="dark"] {
-    --color-paper: #141413;
-    --color-sheet: #1c1c1a;
-    --color-wash: #252523;
-    --color-rule: #33332f;
-    --color-ink: #ecebe6;
-    --color-ink-soft: #b3b2ab;
-    --color-ink-mute: #8e8d86;
-    --color-low: #91655b;
-    --color-med: #c76c58;
-    --color-high: #ef755c;
-    --color-crit: #ff9077;
-    color-scheme: dark;
+.panel {
+  min-width: 0;
+  background: var(--color-sheet);
+  border: 1px solid var(--color-rule);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.panel > section:first-child { border-top: 0; }
+.map-column { container-type: inline-size; }
+#charts { border-radius: 8px; background: var(--color-sheet); border: 1px solid var(--color-rule); padding: 0 12px 6px; }
+#charts section { border: 0; }
+#charts header, .panel section > header { min-height: 32px; padding-block: 4px; }
+#charts .mix { border-left: 1px solid var(--color-rule); padding-inline-start: 12px; }
+#charts .mix dl { font-variant-numeric: tabular-nums; }
+/* The title stays still while the satellite makes one pass. */
+.wordmark, .scenario-title, .incident-impact strong {
+  font-family: "Space Grotesk Variable", var(--font-sans);
+}
+.wordmark {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-ink);
+  font-size: 17px;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: .012em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.wordmark svg { width: 35px; height: 35px; }
+.wordmark span span { font-weight: 450; color: var(--color-ink-soft); }
+.wordmark-satellite { transform-origin: 20px 20px; }
+.scenario-title {
+  margin-top: 16px;
+  font-size: 31px;
+  font-weight: 600;
+  letter-spacing: -.045em;
+  line-height: 1.06;
+  text-wrap: balance;
+}
+.incident-impact { margin-top: 16px; color: var(--color-ink-soft); font-size: 14px; line-height: 1.4; }
+.incident-impact strong {
+  display: block;
+  font-size: 26px;
+  letter-spacing: -.035em;
+  color: var(--color-ink);
+  font-weight: 500;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wordmark-satellite { animation: orbit-in 1.65s cubic-bezier(.2,.55,.25,1) both; }
+  .wordmark:hover .wordmark-satellite { animation-name: orbit-hover; }
+  .incident-impact { animation: phase-in 220ms ease-out; }
+}
+@keyframes orbit-in { from { transform: rotate(-360deg); } }
+@keyframes orbit-hover { from { transform: rotate(-360deg); } }
+@keyframes phase-in { from { opacity: .5; transform: translateY(3px); } }
+
+:root { --accent: #395769; --positive: #42654e; }
+:root[data-theme="dark"] { --accent: #a9b8c1; --positive: #94b39f; }
+.masthead [role="radio"][aria-checked="true"] { color: var(--accent); border-color: currentColor; }
+.masthead time, .quota-row b, .row-signals b { font-family: var(--font-mono); }
+.row-signals { display: flex; flex-wrap: wrap; align-items: center; gap: 1px 12px; font-size: 11px; color: var(--color-ink-mute); }
+.row-signals b { color: var(--color-ink-soft); font-weight: 500; }
+.row-signals span:last-child.text-high { margin-left: auto; }
+.quota-row { padding: 5px 0; font-size: 11px; font-variant-numeric: tabular-nums; }
+.quota-row + .quota-row { border-top: 1px solid color-mix(in srgb, var(--color-rule) 75%, transparent); }
+.quota-row > div:first-child { display: flex; flex-wrap: wrap; gap: 0 7px; align-items: baseline; }
+.quota-row strong { font-size: 13px; font-weight: 600; }
+.quota-row b { margin-left: auto; font-weight: 500; font-size: 11.5px; }
+.quota-detail { display: flex; gap: 4px; justify-content: space-between; color: var(--color-ink-mute); }
+.quota-detail span + span { flex: none; }
+.quota-track { margin-top: 4px; height: 3px; background: var(--color-rule); color: var(--accent); overflow: hidden; }
+.quota-track i { display: block; height: 100%; }
+.good { color: var(--positive); }
+
+.orbital-stage {
+  --color-sheet: #1a1b1d;
+  --color-paper: #101113;
+  --color-wash: #2a2c2f;
+  --color-ink: #dadbd8;
+  --color-ink-soft: #c1c3c1;
+  --color-ink-mute: #a1a5a8;
+  --color-rule: #414346;
+  --color-crit: #d18173;
+  --color-high: #c9a170;
+  --color-med: #adad84;
+  --color-low: #88a2b2;
+  color: var(--color-ink);
+  border-radius: 8px;
+  border: 1px solid #343639;
+  isolation: isolate;
+  overflow: hidden;
+  background: radial-gradient(ellipse at center, #1a1c1e, #0e0f11 72%);
+}
+.stage-caption, .stage-legend {
+  position: absolute;
+  inset-inline: 0;
+  padding: 10px 13px;
+  z-index: 5;
+  pointer-events: none;
+  text-shadow: 0 1px 4px #000;
+}
+.stage-caption { top: 0; background: linear-gradient(#101113e6, transparent); }
+.stage-caption button { pointer-events: auto; }
+.stage-legend { bottom: 0; background: linear-gradient(transparent, #101113e6); }
+@container (max-width: 600px) {
+  .stage-hint { display: none; }
+  .stage-caption, .stage-legend { padding: 6px 9px; }
+}
+@container (max-height: 430px) {
+  .stage-caption h2 { font-size: 15px; line-height: 20px; }
+  .stage-caption p { font-size: 11px; }
+}
+.chart-grid .mix { display: none; }
+@container (min-width: 590px) {
+  .chart-grid { grid-template-columns: minmax(0, 1fr) 172px; }
+  .chart-grid .mix { display: block; }
+}
+
+.severity-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  background: var(--color-paper);
+  border: 1px solid var(--color-rule);
+  border-radius: 9px;
+}
+
+.severity-tabs button {
+  align-items: center;
+  flex-direction: column;
+  font-size: 12px;
+  line-height: 16px;
+  gap: 1px;
+  padding: 5px 0;
+  margin: 0;
+  border: none;
+  border-radius: 6px;
+}
+
+.severity-tabs button[aria-checked=true] {
+  background: var(--color-wash);
+  font-weight: 650;
+}
+
+.severity-tabs button[aria-checked=true] span { color: var(--color-ink); }
+@media screen and (prefers-reduced-motion: no-preference) {
+  .panel:not([hidden]), #charts:not([hidden]), .stage-caption {
+    animation: settle 260ms ease-out;
   }
+  .feed-details, .analysis-result, .quota-list, .severity-tabs button[aria-checked=true] {
+    animation: settle 180ms ease-out;
+  }
+  .quota-track i {
+    transform-origin: left;
+    animation: fill-meter 420ms ease-out;
+    transition: width 380ms ease-out;
+  }
+  .feed-entry, .masthead button, .orbital-stage button {
+    transition: background-color 150ms ease-out, color 150ms ease-out, transform 140ms ease-out;
+  }
+  .masthead button:active, .orbital-stage button:active { transform: scale(.96); }
+  .feed-entry:hover, .feed-entry:focus-visible { transform: translateX(1px); }
+}
+@keyframes settle { from { opacity: .45; transform: translateY(3px); } }
+@keyframes fill-meter { from { transform: scaleX(0); } }
+.feed-entry:focus-visible, .scroll-thin button:focus-visible { outline-offset: -2px; }
+button:not(nav button), select, input { border-radius: 5px; }
+[role=radiogroup]:not(.severity-tabs) button { border-radius: 0; }
+
+@media (max-width: 410px) {
+  .masthead { padding-inline: 10px; }
+  .masthead > div { gap: 9px; }
+  .masthead [role=radiogroup] { gap: 10px; }
+  .masthead [role=radio] { font-size: 12px; }
+  .masthead h1 { font-size: 13px; gap: 4px; }
+  .masthead h1 svg { width: 26px; height: 26px; }
+}
+@media (max-width: 359px) {
+  .masthead { padding-inline: 6px; }
+  .masthead > div, .masthead [role=radiogroup] { gap: 6px; }
+  .masthead h1 { font-size: 12px; }
 }
 
 @keyframes live {
@@ -75,7 +243,7 @@
 }
 
 @utility condensed {
-  font-stretch: 72%;
+  font-stretch: 90%;
 }
 
 @utility tabular {
@@ -140,7 +308,8 @@
 .globe-tip {
   min-width: 200px;
   padding: 10px 12px;
-  border: 1px solid var(--color-ink);
+  border: 1px solid var(--color-rule);
+  border-radius: 8px;
   background: var(--color-sheet);
   box-shadow: 0 10px 28px -12px rgb(0 0 0 / 0.35);
   color: var(--color-ink);
@@ -155,7 +324,7 @@
   gap: 8px;
   margin-bottom: 4px;
   font-size: 15px;
-  font-stretch: 72%;
+  font-stretch: 90%;
   font-weight: 700;
 }
 
@@ -187,14 +356,16 @@
 
 .globe-label {
   /* Sit above the point it names, so the label never covers where the routes meet. */
+  border-radius: 4px;
   transform: translateY(-18px);
   pointer-events: none;
-  padding: 1px 6px;
-  background: var(--color-ink);
-  color: var(--color-paper);
+  padding: 2px 6px;
+  border: 1px solid rgb(211 210 201 / 30%);
+  background: rgb(21 22 24 / 91%);
+  color: var(--color-ink);
   font-family: var(--font-sans);
   font-size: 12px;
-  font-stretch: 72%;
+  font-stretch: 90%;
   font-weight: 600;
   white-space: nowrap;
   /* opacity only: globe.gl positions labels with an inline transform that an animated transform would override */

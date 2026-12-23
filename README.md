@@ -16,8 +16,44 @@
 ##  Description
 
 Cyberthreat Visualizer is a full-stack SOC (Security Operations Center) dashboard that aggregates live threat intelligence from multiple OSINT sources, AbuseIPDB, AlienVault OTX, Shodan, and IPInfo and renders the data on an interactive 3D globe. Incoming threat events are automatically classified into attack categories (DDoS, Malware, Port Scan) using a rule-based scoring engine augmented by a Gemini AI or OpenAI layer. The dashboard surface includes real-time arc animations on the globe, a threat feed panel, analyst-grade detail cards, and an AI-powered threat report generator.
-<img width="1872" height="1170" alt="Threat Globe dashboard in the light theme: a printed-atlas globe with threat routes converging on the monitoring node, a written threat-condition summary with top origins and data sources on the left, and the threat feed ranked by score on the right" src="docs/dashboard.png" />
-<img width="1872" height="1170" alt="Threat Globe dashboard in the dark theme with the same layout" src="docs/dashboard-dark.png" />
+
+<img width="1440" height="900" alt="Dark dashboard with example provider counters, a satellite globe, filtered threat feed and severity charts" src="docs/dashboard-dark.png" />
+
+[Light theme preview](docs/dashboard.png) &middot; Both previews use example data.
+
+### On-demand Gemini on a personal laptop
+
+With a free-tier Gemini API key in `server/.env`, run `npm run build` and then `npm run preview:gemini`. Open [the local dashboard](http://127.0.0.1:4878/). Expand a live row for **Run AI analysis**, or choose **Open report** and **Generate summary**. The local preview uses Gemini 3.5 Flash Lite. Google receives the country, scores and signal counts for requested analyses. The app omits the source IP from local Gemini prompts. Feed polling never triggers generation in this mode.
+
+The preview binds to IPv4 loopback, checks the Host and browser origin, and accepts manual AI requests from the dashboard. Use it only on a trusted single-user laptop. Other programs on the same device can imitate browser headers. Do not forward or expose the port. Keep the project on the free tier if you want to avoid charges. The local limit of 5 requests per minute and 20 per rolling day counts attempts, including errors. The preview saves timestamps in the ignored `server/.local-gemini.json` and keeps the key server-side.
+
+The standard API startup still requires the operator token and shared Upstash budget for AI requests.
+
+### Reading the dashboard
+
+The **API usage** panel refreshes with the health check on each visible live feed poll (normally every eight seconds). On smaller screens, select **Overview**. The numeric bars show the fraction used. A failed refresh marks previous readings as stale. The time beside an account reading shows its age.
+
+| Source | What the panel measures |
+| --- | --- |
+| AbuseIPDB | Blacklist allowance from response headers and the separate local safety cap of four successful requests per UTC day |
+| IPinfo | Monthly requests remaining and account limit |
+| Shodan | Query credit balance and limit when supplied. Host lookup access is tracked separately |
+| OTX | Successful calls today and any rate limit exposed in response headers |
+| Gemini | Rolling local minute and 24-hour request limits |
+| OpenAI | Attempts since startup and request limits from responses when available |
+| Upstash | Local command attempts since startup |
+
+The server checks IPinfo and Shodan account metadata in the background at most once every two minutes per process. Only numeric quota data and availability are retained. Other providers use existing calls or local counters. An unknown limit means the service supplied no usable cap. The dashboard never sends an AI prompt to measure usage.
+
+Live routes connect up to 12 ranked sources to a monitoring node. The feed cannot identify victims. Hovering or selecting a lower-ranked source brings it onto the globe. The simulation uses separate historical scenarios. Reduced motion disables rotation, moving pulses and rings.
+
+### Earth imagery
+
+The globe uses locally hosted NASA Earth Observatory composites. The lighting and cloud motion are illustrative. The display does not report real-time weather or the current position of the Sun.
+
+- [Blue Marble Next Generation, July 2004 with topography](https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-topography/july/world.topo.200407.3x5400x2700.jpg) from NASA Earth Observatory
+- [Earth at Night, 2012](https://assets.science.nasa.gov/content/dam/science/esd/eo/images/imagerecords/79000/79765/dnb_land_ocean_ice.2012.3600x1800.jpg) from NASA Earth Observatory and NOAA, using Suomi NPP VIIRS data
+- [Blue Marble cloud cover](https://assets.science.nasa.gov/content/dam/science/esd/eo/content-feature/bluemarble/images/cloud_combined_2048.jpg) from NASA Earth Observatory
 
 
 

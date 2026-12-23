@@ -35,7 +35,7 @@ const Legend = () => (
   </ul>
 );
 
-export const ObservationsTimeline = ({ observations, colors, className }) => {
+export const ObservationsTimeline = ({ observations, colors, sample, className }) => {
   const now = useNow(15000);
   const data = useMemo(() => {
     const buckets = Array.from({ length: BUCKET_COUNT }, (_, index) => {
@@ -59,13 +59,13 @@ export const ObservationsTimeline = ({ observations, colors, className }) => {
 
   return (
     <Section
-      title="Observations, last 10 minutes"
+      title="Live observations · 10 min"
       action={<Legend />}
       className={cn('flex flex-col', className)}
-      bodyClassName="min-h-[110px] flex-1"
+      bodyClassName="min-h-[72px] flex-1"
     >
       {total === 0 ? (
-        <EmptyState title="No observations yet" className="h-full justify-center py-0">Results appear here as threats are refreshed.</EmptyState>
+        <EmptyState title="No observations yet" className="h-full justify-center py-0">{sample ? 'Sample IPs are excluded from live history.' : 'Results appear here as threats are refreshed.'}</EmptyState>
       ) : (
         <ChartBoundary>
           <div role="img" aria-label={`${total} threat observations in the last 10 minutes, stacked by severity`} className="h-full">
@@ -105,7 +105,7 @@ export const ClassMix = ({ threats, className }) => {
               <Swatch key={key} classification={key} className="h-full transition-[width] duration-300" style={{ width: `${(counts[key] / total) * 100}%` }} />
             ))}
           </div>
-          <dl className="mt-3 space-y-1.5">
+          <dl className="mt-2 space-y-1">
             {CLASS_ORDER.map((key) => (
               <div key={key} className="flex items-baseline justify-between text-[13px]">
                 <dt className="flex items-center gap-2 text-ink-soft">
@@ -133,7 +133,7 @@ export const PhaseIntensity = ({ steps, stepIndex, onSelect, colors, className }
   }), [steps]);
 
   return (
-    <Section title="Mean threat score by phase" className={className} bodyClassName="h-[calc(100%-42px)] min-h-[110px]">
+    <Section title="Mean threat score by phase" className={className} bodyClassName="h-[calc(100%-42px)] min-h-[72px]">
       <ChartBoundary>
         <div role="img" aria-label="Average simulated threat score for each scenario phase; select a bar to jump to that phase" className="h-full">
           <Suspense fallback={null}>

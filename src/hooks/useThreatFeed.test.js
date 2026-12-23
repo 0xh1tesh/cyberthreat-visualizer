@@ -93,3 +93,37 @@ it('leaves the connecting state when a feed request exceeds its deadline', async
   expect(result.current.status).toBe('offline');
   expect(result.current.error.code).toBe('timeout');
 });
+
+it('excludes synthetic events from live history and caps the visible burst', async () => {
+  const burst = Array.from({ length: 1000 }, (_, i) => attack(`192.0.${Math.floor(i / 250)}.${i % 250 + 1}`));
+  nextFeed = { attacks: [...burst, { ...attack('192.0.10.1'), synthetic: true }] };
+  const { result } = renderHook(() => useThreatFeed({ enabled: true, provider: 'off' }));
+  await waitFor(() => expect(result.current.status).toBe('live'));
+  expect(result.current.attacks).toHaveLength(24);
+  expect(result.current.attacks.some(event => event.synthetic)).toBe(false);
+  expect(result.current.history).toHaveLength(1000);
+});
+
+it('flags stale account readings while the threat feed continues to work', async () => {
+  nextFeed = { attacks: [] };
+  const { result } = renderHook(() => useThreatFeed({ enabled: true, provider: 'off' }));
+  await waitFor(() => expect(result.current.health).toBeTruthy());
+  vi.stubGlobal('fetch', vi.fn(async url => {
+    if (url.endsWith('/health')) throw new Error('unavailable');
+    return { ok: true, json: async () => nextFeed };
+  }));
+  act(() => result.current.refresh());
+  await waitFor(() => expect(result.current.health?.stale).toBe(true));
+  expect(result.current.status).toBe('live');
+});
+
+it('reuses the globe input when a cached batch is unchanged', async () => {
+  nextFeed = { attacks: [{ ...attack('8.8.4.4'), timestamp: Date.now() }] };
+  const { result } = renderHook(() => useThreatFeed({ enabled: true, provider: 'off' }));
+  await waitFor(() => expect(result.current.status).toBe('live'));
+  const previous = result.current.attacks;
+  nextFeed.cached = true;
+  act(() => result.current.refresh());
+  await waitFor(() => expect(result.current.meta.cached).toBe(true));
+  expect(result.current.attacks).toBe(previous);
+});

@@ -1,12 +1,9 @@
-// Single source of truth for threat classes. Severity is ordinal, so the four classes share one
-// vermilion hue stepped from light (low) to dark (critical); validated per mode for monotone
-// lightness and a visible light end. Tailwind needs literal class names, so they are spelled out.
-
+// Class labels and severity colors are shared by the chart, feed and globe.
 export const CLASS_META = {
-  DDOS: { key: 'DDOS', label: 'DDoS', severity: 'Critical', tone: 'crit', rank: 3, color: '#a62407' },
-  MALWARE: { key: 'MALWARE', label: 'Malware', severity: 'High', tone: 'high', rank: 2, color: '#c6442b' },
-  SCAN: { key: 'SCAN', label: 'Scan', severity: 'Medium', tone: 'med', rank: 1, color: '#d4705b' },
-  LOW: { key: 'LOW', label: 'Low risk', severity: 'Low', tone: 'low', rank: 0, color: '#d79b8e' },
+  DDOS: { key: 'DDOS', label: 'DDoS', severity: 'Critical', tone: 'crit', rank: 3, color: '#95483e' },
+  MALWARE: { key: 'MALWARE', label: 'Malware', severity: 'High', tone: 'high', rank: 2, color: '#925c2e' },
+  SCAN: { key: 'SCAN', label: 'Scan', severity: 'Medium', tone: 'med', rank: 1, color: '#6b6e42' },
+  LOW: { key: 'LOW', label: 'Low risk', severity: 'Low', tone: 'low', rank: 0, color: '#577381' },
 };
 
 export const CLASS_ORDER = ['DDOS', 'MALWARE', 'SCAN', 'LOW'];
@@ -21,12 +18,12 @@ export const THEMES = {
   light: {
     paper: '#f3f3f0', ink: '#161615', inkSoft: '#55554f', inkMute: '#6b6b65', rule: '#d6d6d0',
     sea: '#e2e3df', land: '#f9f9f6', coast: 'rgba(22,22,21,0.42)', grid: 'rgba(22,22,21,0.08)',
-    crit: '#a62407', high: '#c6442b', med: '#d4705b', low: '#d79b8e',
+    crit: '#95483e', high: '#925c2e', med: '#6b6e42', low: '#577381',
   },
   dark: {
-    paper: '#141413', ink: '#ecebe6', inkSoft: '#b3b2ab', inkMute: '#8e8d86', rule: '#33332f',
-    sea: '#1a1a18', land: '#272725', coast: 'rgba(236,235,230,0.34)', grid: 'rgba(236,235,230,0.07)',
-    crit: '#ff9077', high: '#ef755c', med: '#c76c58', low: '#91655b',
+    paper: '#111213', ink: '#d7d7d4', inkSoft: '#b9bbbc', inkMute: '#999da1', rule: '#343639',
+    sea: '#202630', land: '#56616e', coast: 'rgba(211,220,230,0.62)', grid: 'rgba(199,211,228,0.16)',
+    crit: '#d18173', high: '#c9a170', med: '#adad84', low: '#88a2b2',
   },
 };
 

@@ -8,6 +8,7 @@ const { rateLimit } = require('express-rate-limit');
 const { AiBudgetError, createAiAccess } = require('./ai-access');
 const { isPrivateOrBogon } = require('./ip-address');
 const { fetchWithTimeout, isProviderTimeoutError } = require('./upstream-http');
+const { createQuotaMonitor } = require('./provider-quotas');
 const { createThreatProviders } = require('./threat-providers');
 const { createThreatAggregator } = require('./threat-aggregation');
 const { createThreatFeed } = require('./threat-feed');
@@ -18,8 +19,13 @@ const {
 } = require('./threat-scoring');
 
 const app = express();
-const PORT = process.env.PORT || 5000;
-const aiAccess = createAiAccess(process.env);
+const path = require('node:path');
+const local = require.main === module && process.argv.includes('--local-gemini')
+  ? require('./local-gemini') : null;
+const PORT = local ? local.PORT : process.env.PORT || 5000;
+const aiAccess = local
+  ? local.createLocalGeminiAccess(path.join(__dirname, '.local-gemini.json'))
+  : createAiAccess(process.env);
 
 const PLACEHOLDER_KEY_PATTERN = /^your_[a-z0-9_]+_key_here$/i;
 
@@ -35,8 +41,8 @@ const IPINFO_KEY = readApiKey('IPINFO_API_KEY');
 const OTX_KEY = readApiKey('OTX_API_KEY');
 const SHODAN_KEY = readApiKey('SHODAN_API_KEY');
 const GEMINI_API_KEY = readApiKey('GEMINI_API_KEY');
-const OPENAI_API_KEY = readApiKey('OPENAI_API_KEY');
-const AI_PROVIDER = String(process.env.AI_PROVIDER || 'auto').trim().toLowerCase();
+const OPENAI_API_KEY = local ? '' : readApiKey('OPENAI_API_KEY');
+const AI_PROVIDER = local ? 'gemini' : String(process.env.AI_PROVIDER || 'auto').trim().toLowerCase();
 
 const hasGemini = !!GEMINI_API_KEY;
 const hasOpenAI = !!OPENAI_API_KEY;
@@ -53,15 +59,18 @@ function getActiveProvider() {
   return null;
 }
 const AI_MODEL = (process.env.AI_MODEL || 'gpt-4o-mini').trim();
-const AI_TIMEOUT_MS = clampNumber(process.env.AI_CLASSIFIER_TIMEOUT_MS, 200, 800, 800);
+const AI_TIMEOUT_MS = local ? 20000 : clampNumber(process.env.AI_CLASSIFIER_TIMEOUT_MS, 200, 800, 800);
 const AI_REPORT_TIMEOUT_MS_RAW = Number(process.env.AI_REPORT_TIMEOUT_MS || 0);
-const AI_REPORT_TIMEOUT_MS = Number.isFinite(AI_REPORT_TIMEOUT_MS_RAW) && AI_REPORT_TIMEOUT_MS_RAW > 0
+const AI_REPORT_TIMEOUT_MS = local ? 30000 : Number.isFinite(AI_REPORT_TIMEOUT_MS_RAW) && AI_REPORT_TIMEOUT_MS_RAW > 0
   ? clampNumber(AI_REPORT_TIMEOUT_MS_RAW, 1000, 120000, 10000)
   : 10000;
-const GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-flash-latest').trim();
+const GEMINI_MODEL = local ? 'gemini-3.5-flash-lite' : (process.env.GEMINI_MODEL || 'gemini-flash-latest').trim();
 
-// Gemini free-tier guard: never exceed the documented requests-per-minute / per-day limits.
-const geminiRateLimit = {
+const aiQuotas = createQuotaMonitor({});
+let openaiAttempts = 0;
+
+// These are application guardrails, independent of the account's plan.
+const geminiRateLimit = local ? aiAccess.limits : {
   minuteRequests: [],
   dayRequests: [],
   MAX_RPM: Number(process.env.GEMINI_MAX_RPM) || 5,
@@ -210,7 +219,16 @@ const CORS_ORIGINS = String(process.env.CORS_ORIGIN || 'http://localhost:5173,ht
 
 app.disable('x-powered-by');
 app.use(helmet());
-app.use(cors({ origin: CORS_ORIGINS }));
+if (local) {
+  app.use((req, res, next) => {
+    if (!local.trusted(req)) return res.sendStatus(403);
+    res.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'");
+    next();
+  });
+  app.use(express.static(path.join(__dirname, '../dist')));
+} else {
+  app.use(cors({ origin: CORS_ORIGINS }));
+}
 app.post(['/api/analyze', '/api/report'], aiAccess.requireAuthorization);
 app.use(express.json({ limit: '16kb' }));
 
@@ -278,12 +296,15 @@ function scrubSecrets(text) {
 
 
 async function fetchPaidAi(operation, provider, url, options, timeoutMs) {
-  await aiAccess.reserve(operation);
-  if (provider === 'gemini') {
+  await aiAccess.reserve(operation, provider);
+  if (!local && provider === 'gemini') {
     if (isGeminiRateLimited()) throw new AiBudgetError(AI_ERROR_CODES.THROTTLED);
     recordGeminiRequest();
   }
-  return fetchWithTimeout(url, { ...options, redirect: 'error' }, timeoutMs);
+  if (provider === 'openai') openaiAttempts++;
+  const response = await fetchWithTimeout(url, { ...options, redirect: 'error' }, timeoutMs);
+  if (provider === 'openai') aiQuotas.observe(provider, response.headers);
+  return response;
 }
 
 function aiBudgetStatus(code) {
@@ -479,7 +500,7 @@ async function classifyThreatWithAI(normalizedThreat, mode) {
   const requestPayload = {
     sourceCountry: sanitizeCountryInput(normalizedThreat.sourceCountry),
     provider: normalizedThreat.provider,
-    sourceIp: normalizedThreat.sourceIp,
+    sourceIp: local ? undefined : normalizedThreat.sourceIp,
     score: normalizedThreat.score,
     intensity: normalizedThreat.intensity,
     signals: normalizedThreat.signals,
@@ -602,7 +623,7 @@ async function classifyWithGemini(data) {
   const PROMPT_STRING = `You classify cyber threats. Return strict JSON object only with keys: type, confidence, reason. type must be one of DDOS, MALWARE, SCAN, LOW. confidence must be number 0-100. Keep reason short.\n\n${JSON.stringify(data)}`;
 
   const body = {
-    generationConfig: { maxOutputTokens: 1024 },
+    generationConfig: { maxOutputTokens: 1024, responseMimeType: 'application/json' },
     contents: [
       {
         parts: [{ text: PROMPT_STRING }]
@@ -616,8 +637,6 @@ async function classifyWithGemini(data) {
     console.warn('[Gemini Classify] Local rate-limit guard: RPM or RPD limit reached, skipping call');
     return { result: null, error: buildAiError(AI_ERROR_CODES.THROTTLED, 'gemini_local_rate_limit', 'gemini') };
   }
-  console.log(`[Gemini Classify] Model: ${model} | Timeout: ${AI_TIMEOUT_MS}ms | IP: ${data?.sourceIp || 'N/A'}`);
-
   try {
     const response = await fetchPaidAi('classify', 'gemini',
       endpoint,
@@ -659,8 +678,6 @@ async function classifyWithGemini(data) {
       console.warn('[Gemini Classify] Candidate has no text part');
       return { result: null, error: buildAiError(AI_ERROR_CODES.UPSTREAM_HTTP_ERROR, 'gemini_no_text', 'gemini') };
     }
-    console.log(`[Gemini Classify] Raw response (${text.length} chars): ${truncateForLog(text, 200)}`);
-
     let parsed;
     try {
       parsed = JSON.parse(text.replace(/```json/gi, '').replace(/```/g, '').trim());
@@ -898,15 +915,16 @@ function buildReportThreatPayload(threat) {
 
 function getGeminiModelName() {
   const configured = String(process.env.GEMINI_MODEL || '').trim();
-  if (configured) return configured;
+  if (!local && configured) return configured;
   return GEMINI_MODEL;
 }
 
 function buildGeminiReportRequestBodies(payload) {
+  if (local) payload = { ...payload, ip: undefined };
   const PROMPT_STRING = `${AI_REPORT_SYSTEM_PROMPT}\n\n${JSON.stringify(payload)}`;
   return [
     {
-      generationConfig: { maxOutputTokens: 2048 },
+      generationConfig: { maxOutputTokens: 2048, responseMimeType: 'application/json' },
       contents: [
         {
           role: 'user',
@@ -1427,6 +1445,8 @@ app.get('/api/health', (req, res) => {
   const activeAiProvider = aiAccess.authorized(req) && aiAccess.configured ? aiSelection.provider : null;
 
   const feed = threatFeed.health();
+  void threatProviders.refreshQuotas();
+  isGeminiRateLimited(); // Prune the rolling windows even while the classifier is idle.
   return res.json({
     status: 'ok',
     cacheAge: feed.cacheAge,
@@ -1456,6 +1476,15 @@ app.get('/api/health', (req, res) => {
       shodan: threatProviders.getProviderHealthLabel('shodan')
     },
     usage: threatProviders.usageSnapshot(),
+    quotas: {
+      ...threatProviders.quotaSnapshot(),
+      gemini: {
+        configured: hasGemini, used: geminiRateLimit.dayRequests.length, limit: geminiRateLimit.MAX_RPD,
+        minuteUsed: geminiRateLimit.minuteRequests.length, minuteLimit: geminiRateLimit.MAX_RPM,
+      },
+      openai: { configured: hasOpenAI, attempts: openaiAttempts, ...aiQuotas.snapshot('openai') },
+      upstash: aiAccess.usage(),
+    },
   });
 });
 
@@ -1477,6 +1506,7 @@ app.get('/api/ai/health', (req, res) => {
     openaiConfigured: hasOpenAI,
     authorized,
     budgetConfigured: authorized && aiAccess.configured,
+    manualOnly: Boolean(local),
     aiEnabled: Boolean(provider),
   });
 });
@@ -1485,7 +1515,7 @@ app.get('/api/ai/health', (req, res) => {
 async function handleThreatsRequest(req, res) {
   res.set('Cache-Control', 'no-store');
   const aiSelection = resolveRequestAiSelection(req);
-  const activeAiMode = aiAccess.authorized(req) && aiAccess.configured ? aiSelection.mode : 'off';
+  const activeAiMode = !local && aiAccess.authorized(req) && aiAccess.configured ? aiSelection.mode : 'off';
   const threshold = activeAiMode === 'off' ? 70 : aiSelection.threshold;
   threatProviders.warnMissingKeys();
 
@@ -1706,8 +1736,8 @@ process.on('unhandledRejection', (reason) => {
 
 // ── Start ────────────────────────────────────────────────────
 if (require.main === module) {
-  const server = app.listen(PORT, () => {
-    console.log(`Threat API running on http://localhost:${PORT}`);
+  const server = app.listen(PORT, ...(local ? [local.HOST] : []), () => {
+    console.log(`Threat API running on http://${local ? local.HOST : 'localhost'}:${PORT}`);
   });
 
   const shutdown = (signal) => {

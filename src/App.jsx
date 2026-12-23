@@ -13,7 +13,8 @@ import { useThreatFeed } from './hooks/useThreatFeed';
 import { SIM_SCENARIOS, useSimulation } from './hooks/useSimulation';
 import { useThreatAnalysis } from './hooks/useThreatAnalysis';
 import { useLayoutMode, useTheme } from './hooks/useMediaQuery';
-import { toNewThreat } from './lib/threat-normalize';
+import { useThreatView } from './hooks/useThreatView';
+import PanelControls from './components/PanelControls';
 import { CLASS_META, CLASS_ORDER, SEVERITY_BG, THEMES } from './lib/palette';
 import { cn } from './lib/utils';
 
@@ -32,7 +33,7 @@ const readStoredProvider = () => {
 };
 
 const DEGRADED_REASONS = {
-  'daily-threshold': 'the AbuseIPDB daily quota is used up',
+  'daily-threshold': 'the local AbuseIPDB safety limit was reached',
   disabled: 'no AbuseIPDB key is configured',
   'rate-limited': 'AbuseIPDB is rate limiting requests',
 };
@@ -55,7 +56,7 @@ const Banner = ({ tone = 'note', icon: Icon, lead, children, action }) => (
 const SeverityKey = () => (
   <ul className="grid grid-cols-4 gap-0.5" aria-label="Severity key, low to critical">
     {[...CLASS_ORDER].reverse().map((key) => (
-      <li key={key} className="w-14">
+      <li key={key} className="w-12">
         <span className={cn('block h-1.5', SEVERITY_BG[CLASS_META[key].tone])} aria-hidden="true" />
         <span className="mt-1 block text-[11px] text-ink-soft">{CLASS_META[key].severity}</span>
       </li>
@@ -70,10 +71,7 @@ const App = () => {
   const [mode, setMode] = useState('live');
   const [provider, setProvider] = useState(readStoredProvider);
   const [aiAccess, setAiAccess] = useState(() => ({ token: '', reports: new Map(), version: 0 }));
-  const [filter, setFilter] = useState('ALL');
-  const [selectedId, setSelectedId] = useState(null);
-  const [hoveredId, setHoveredId] = useState(null);
-  const [reportThreat, setReportThreat] = useState(null);
+  const [panels, setPanels] = useState({ overview: true, details: true, charts: true });
   const [compactView, setCompactView] = useState('globe');
   const [sideTab, setSideTab] = useState('feed');
 
@@ -92,53 +90,52 @@ const App = () => {
     }
   }, [provider]);
 
-  const attacks = useMemo(() => {
-    if (!live) return sim.arcs;
-    if (filter === 'ALL') return feed.attacks;
-    return feed.attacks.filter((attack) => String(attack.classification).toUpperCase() === filter);
-  }, [live, sim.arcs, feed.attacks, filter]);
-
-  const feedThreats = useMemo(() => feed.attacks.map(toNewThreat), [feed.attacks]);
+  const events = live ? feed.attacks : sim.arcs;
+  const scope = live ? (feed.meta.degraded ? 'sample' : 'live') : sim.currentStep?.id;
+  const view = useThreatView(events, live, scope);
+  const { filter, selectedId, hoveredId, open } = view;
+  const togglePanel = name => {
+    view.hover(null);
+    setPanels(previous => ({ ...previous, [name]: !previous[name] }));
+  };
+  const history = useMemo(() => filter === 'ALL' ? feed.history
+    : feed.history.filter(observation => observation.classification === filter), [feed.history, filter]);
 
   const handleModeChange = useCallback((next) => {
     if (next === mode) return;
     setMode(next);
-    setSelectedId(null);
-    setHoveredId(null);
-    setFilter('ALL');
     if (next === 'simulation') resetSim();
   }, [mode, resetSim]);
 
-  const handleSelect = useCallback((id) => setSelectedId((current) => (current === id ? null : id)), []);
-  const handleReport = useCallback((threat) => setReportThreat(threat), []);
-  const closeReport = useCallback(() => setReportThreat(null), []);
-
-  const handleGlobeClick = useCallback((arc) => {
-    setSelectedId(arc.id);
-    setReportThreat(toNewThreat(arc));
-  }, []);
+  const { pause } = sim;
+  const handleReport = useCallback(event => {
+    if (!live) pause();
+    open(event);
+  }, [live, pause, open]);
 
   const feedNode = (
     <ThreatFeed
       className="flex h-full min-h-0 flex-col"
-      threats={live ? feedThreats : []}
+      attacks={events}
+      visible={view.visible}
       status={feed.status}
       filter={filter}
-      onFilterChange={setFilter}
+      onFilterChange={view.changeFilter}
       selectedId={selectedId}
       hoveredId={hoveredId}
       analysisStates={analysis.states}
-      onSelect={handleSelect}
-      onHover={setHoveredId}
+      onSelect={view.select}
+      onHover={view.hover}
       onReport={handleReport}
-      onAnalyze={analysis.analyze}
+      onAnalyze={provider === 'off' ? null : analysis.analyze}
       onRetry={feed.refresh}
     />
   );
 
   const overviewNode = live ? (
     <Overview
-      threats={feedThreats}
+      filtered={filter !== 'ALL'}
+      threats={view.visible}
       health={feed.health}
       aiHealth={feed.aiHealth}
       provider={provider}
@@ -151,15 +148,15 @@ const App = () => {
     <ScenarioDetails sim={sim} />
   );
 
-  const sideNode = live ? feedNode : <SimulationControls sim={sim} className="h-full" />;
+  const sideNode = live ? feedNode : <SimulationControls onReport={handleReport} sim={sim} className="h-full" />;
 
   const analyticsNode = live ? (
-    <div className="grid min-h-0 grid-cols-1 gap-6 sm:grid-cols-[minmax(0,1fr)_220px]">
-      <ObservationsTimeline observations={feed.history} colors={colors} className="h-[190px]" />
-      <ClassMix threats={feedThreats} className="hidden sm:block" />
+    <div className="grid min-h-0 grid-cols-1 chart-grid gap-4">
+      <ObservationsTimeline observations={history} sample={feed.meta.degraded} colors={colors} className="h-[148px]" />
+      <ClassMix threats={view.visible} className="mix" />
     </div>
   ) : (
-    <PhaseIntensity steps={sim.steps} stepIndex={sim.stepIndex} onSelect={sim.goToStep} colors={colors} className="h-[190px]" />
+    <PhaseIntensity steps={sim.steps} stepIndex={sim.stepIndex} onSelect={sim.goToStep} colors={colors} className="h-[148px]" />
   );
 
   const otherScenario = Object.values(SIM_SCENARIOS).find((item) => item.key !== sim.scenario);
@@ -169,52 +166,45 @@ const App = () => {
   const savedFeedDetail = feed.meta.degraded ? 'Showing saved sample IPs.' : 'Showing the last known data.';
 
   const globe = (
-    <figure className="relative min-h-[320px] flex-1" style={{ containerType: 'size' }}>
-      <div className="absolute inset-x-0 top-[4.5rem] bottom-0">
+    <figure className="orbital-stage relative flex min-h-[350px] flex-1 flex-col" style={{ containerType: 'size' }}>
+      <figcaption className="stage-caption flex items-start justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight text-ink">
+            {live ? (feed.meta.degraded ? 'Sample origins' : 'Threat origins') : sim.scenarioMeta.title}
+          </h2>
+          <p className="mt-0.5 text-xs leading-4 text-ink-soft">
+            {live ? (
+              <>{filter !== 'ALL' && <strong>{CLASS_META[filter].severity} · </strong>}
+                {view.routes.length} of {view.visible.length} sources mapped to one monitoring node</>
+            ) : `Simulation · Phase ${sim.stepIndex + 1} of ${sim.steps.length} · ${sim.currentStep?.title}`}
+          </p>
+        </div>
+        <PanelControls layout={layout} live={live} panels={panels} toggle={togglePanel} />
+      </figcaption>
+      <div className="absolute inset-0">
         <Suspense fallback={<div className="grid h-full place-items-center text-[13px] text-ink-mute" role="status">Loading the globe</div>}>
           <GlobeView
-            attacks={attacks}
+            attacks={view.routes}
             currentStep={sim.currentStep}
             highlightedCountries={sim.currentStep?.affectedRegions}
-            colors={colors}
+            colors={THEMES.dark}
             isPlaying={sim.isPlaying}
-            onAttackClick={handleGlobeClick}
-            onHoverAttack={setHoveredId}
+            onAttackClick={handleReport}
+            onHoverAttack={view.hover}
             selectedId={selectedId}
             hoveredId={hoveredId}
           />
         </Suspense>
       </div>
 
-      <figcaption className="pointer-events-none absolute inset-x-0 top-0 max-w-[46ch]">
-        <p className="condensed text-[24px] leading-7 font-bold text-ink">
-          {live ? (feed.meta.degraded ? 'Sample IP origins' : 'Where hostile traffic is coming from') : `${sim.scenarioMeta.title}, replayed`}
-        </p>
-        <p className="mt-1 text-[13px] leading-5 text-ink-mute">
-          {live
-            ? 'The highest-scoring sources, each routed to the monitoring node.'
-            : sim.currentStep ? `Phase ${sim.stepIndex + 1} of ${sim.steps.length}: ${sim.currentStep.title}` : 'Select a phase to begin.'}
-        </p>
-      </figcaption>
-
-      <div className="pointer-events-none absolute inset-x-0 top-[4.75rem] z-10 flex flex-col gap-2 [&>*]:pointer-events-auto">
-        {!live && (
-          <Banner icon={GlobeHemisphereWestIcon} lead="Simulation.">
-            A historical scenario replay with illustrative routes, not live telemetry.
-          </Banner>
-        )}
-      </div>
-
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-6">
+      <div className="stage-legend pointer-events-none flex items-end justify-between gap-3">
         <SeverityKey />
-        <p className="hidden text-right text-[11.5px] leading-[1.45] text-ink-mute lg:block">
-          {live ? 'Source: AbuseIPDB, AlienVault OTX, Shodan, IPinfo.' : 'Source: public incident reporting.'}
-          <br />
-          Drag to rotate. Select a route for its report.
+        <p className="stage-hint hidden text-right text-[11.5px] leading-[1.45] text-ink-mute lg:block">
+          Drag to rotate · Select a route for details
         </p>
       </div>
 
-      {live && feed.status === 'live' && attacks.length === 0 && (
+      {live && events.length > 0 && view.visible.length === 0 && (
         <p className="absolute inset-x-0 bottom-14 text-center text-[13px] text-ink-mute">No threats match this filter.</p>
       )}
 
@@ -241,9 +231,10 @@ const App = () => {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="flex h-dvh flex-col text-ink">
+      <div className="flex h-dvh flex-col text-ink" inert={view.report ? '' : undefined}>
         <Header
           mode={mode}
+          manualOnly={feed.aiHealth?.manualOnly}
           onModeChange={handleModeChange}
           provider={provider}
           onProviderChange={setProvider}
@@ -276,32 +267,36 @@ const App = () => {
         )}
 
         <main
-          tabIndex={layout === 'compact' && compactView === 'globe' ? 0 : undefined}
+          tabIndex={layout === 'compact' && compactView === 'globe' ? 0 : -1}
+          style={{ gridTemplateColumns: [
+            layout === 'wide' && panels.overview && '300px',
+            'minmax(0,1fr)',
+            panels.details && (layout === 'wide' ? '372px' : '336px'),
+          ].filter(Boolean).join(' ') }}
           className={cn(
             'min-h-0 flex-1',
-            layout === 'wide' && 'grid grid-cols-[320px_minmax(0,1fr)_390px] divide-x divide-rule',
-            layout === 'medium' && 'grid grid-cols-[minmax(0,1fr)_340px] divide-x divide-rule',
+            layout !== 'compact' && 'grid grid-rows-[minmax(0,1fr)] gap-2 p-2',
             layout === 'compact' && 'flex flex-col',
             layout === 'compact' && compactView === 'globe' && 'scroll-thin overflow-y-auto',
           )}
         >
           {layout === 'wide' && (
-            <aside className="scroll-thin overflow-y-auto px-5 py-5" aria-label={live ? 'Overview' : 'Scenario'}>{overviewNode}</aside>
+            <aside id="overview" hidden={!panels.overview} className="panel scroll-thin overflow-y-auto" aria-label={live ? 'Overview' : 'Scenario'}>{overviewNode}</aside>
           )}
 
           {(layout !== 'compact' || compactView === 'globe') && (
-            <div className={cn('flex min-w-0 flex-col gap-5 px-4 py-4 sm:px-6 sm:py-5', layout === 'compact' ? 'flex-auto shrink-0' : 'min-h-0 flex-1')}>
+            <div className={cn('map-column scroll-thin flex min-w-0 flex-col gap-2 overflow-y-auto', layout === 'compact' ? 'flex-auto shrink-0' : 'min-h-0 flex-1')}>
               {globe}
-              <div className="shrink-0">{analyticsNode}</div>
+              <div id="charts" hidden={!panels.charts} className="shrink-0">{panels.charts && analyticsNode}</div>
             </div>
           )}
 
           {layout === 'wide' && (
-            <aside className="flex min-h-0 flex-col px-5 py-5" aria-label={live ? 'Threat feed' : 'Simulation controls'}>{sideNode}</aside>
+            <aside id="details" hidden={!panels.details} className="panel flex min-h-0 flex-col" aria-label={live ? 'Threat feed' : 'Simulation controls'}>{sideNode}</aside>
           )}
 
           {layout === 'medium' && (
-            <aside className="flex min-h-0 flex-col gap-4 px-5 py-4" aria-label="Details">
+            <aside id="details" hidden={!panels.details} className="panel flex min-h-0 flex-col gap-4" aria-label="Details">
               <Tabs
                 label="Side panel"
                 options={[
@@ -335,7 +330,7 @@ const App = () => {
                 key={tab.value}
                 type="button"
                 aria-current={compactView === tab.value ? 'page' : undefined}
-                onClick={() => setCompactView(tab.value)}
+                onClick={() => { view.hover(null); setCompactView(tab.value); }}
                 className={cn(
                   'flex flex-1 flex-col items-center gap-0.5 py-2 text-xs font-medium transition-colors',
                   compactView === tab.value ? 'bg-ink text-paper' : 'text-ink-mute',
@@ -348,10 +343,10 @@ const App = () => {
           </nav>
         )}
 
-        <StatusBar mode={mode} status={feed.status} lastUpdated={feed.lastUpdated} meta={feed.meta} count={attacks.length} />
+        <StatusBar health={feed.health} mode={mode} status={feed.status} lastUpdated={feed.lastUpdated} meta={feed.meta} count={view.routes.length} />
 
-        <ThreatReportModal key={aiAccess.version} threat={reportThreat} isOpen={Boolean(reportThreat)} onClose={closeReport} aiProvider={provider} aiToken={aiAccess.token} reports={aiAccess.reports} />
       </div>
+      <ThreatReportModal key={aiAccess.version} threat={view.report} isOpen={Boolean(view.report)} onClose={view.close} aiProvider={provider} aiToken={aiAccess.token} reports={aiAccess.reports} />
     </MotionConfig>
   );
 };

@@ -16,16 +16,17 @@ const Note = ({ label, children, className }) => (
 export const ScenarioDetails = ({ sim }) => {
   const { currentStep, scenarioMeta } = sim;
   return (
-    <div className="flex min-h-0 flex-col gap-8">
+    <div className="flex min-h-0 flex-col gap-5">
       <section aria-labelledby="scenario-heading">
         <Tabs label="Scenario" options={SCENARIO_OPTIONS} value={sim.scenario} onChange={sim.selectScenario} />
-        <h2 id="scenario-heading" className="condensed mt-4 text-[40px] leading-[0.98] font-extrabold tracking-[-0.015em] text-ink">
+        <h2 id="scenario-heading" className="scenario-title">
           {scenarioMeta.title}
         </h2>
         {currentStep && (
           <>
-            <p className="condensed mt-4 border-l-[3px] border-crit pl-3 text-[21px] leading-6 font-semibold text-ink">
-              {currentStep.impactStat}
+            <p className="incident-impact" key={currentStep.id}>
+              <strong>{currentStep.impact.value}</strong>{' '}
+              <span>{currentStep.impact.detail}</span>
             </p>
             {currentStep.focusRegion?.primary && (
               <Note label={`Focus: ${currentStep.focusRegion.primary}`} className="mt-4">{currentStep.focusRegion.why}</Note>
@@ -72,7 +73,7 @@ export const ScenarioDetails = ({ sim }) => {
   );
 };
 
-export const SimulationControls = ({ sim, className }) => {
+export const SimulationControls = ({ sim, className, onReport }) => {
   const { steps, stepIndex, isPlaying, speed, complete } = sim;
   return (
     <div className={cn('flex min-h-0 flex-col gap-6', className)}>
@@ -145,6 +146,14 @@ export const SimulationControls = ({ sim, className }) => {
             );
           })}
         </ol>
+        <h3 className="mt-4 border-t border-rule py-3 text-sm font-semibold">Simulated routes</h3>
+        {sim.arcs.map((arc, index) => (
+          <button key={arc.id} type="button" onClick={() => onReport(arc)}
+            className="block w-full border-t border-rule px-2 py-2 text-left text-[13px] hover:bg-wash">
+            <span className="sr-only">Route report {index + 1} </span>
+            {arc.sourceCountry} → {arc.targetCountry}
+          </button>
+        ))}
       </Section>
     </div>
   );

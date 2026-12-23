@@ -2,14 +2,13 @@ import React, { useId, useRef } from 'react';
 import { cn } from '../lib/utils';
 import { SEVERITY_BG, classMeta } from '../lib/palette';
 
-/** A newspaper-style section: heavy ink rule, a condensed head, then content. No box. */
 export const Section = ({ title, action, children, className, bodyClassName, as: Tag = 'section' }) => {
   const headingId = useId();
   return (
-    <Tag aria-labelledby={title ? headingId : undefined} className={cn('border-t-2 border-ink', className)}>
+    <Tag aria-labelledby={title ? headingId : undefined} className={cn('border-t border-rule', className)}>
       {(title || action) && (
         <header className="flex min-h-10 flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
-          <h2 id={headingId} className="condensed truncate text-[17px] font-bold leading-6 text-ink">{title}</h2>
+          <h2 id={headingId} className="truncate text-[15px] font-semibold leading-6 text-ink">{title}</h2>
           {action}
         </header>
       )}
@@ -38,7 +37,7 @@ export const Tag = ({ tone = 'neutral', children, title, className }) => (
 
 /** The page's one circle: a real live-connection indicator. */
 export const LiveDot = ({ active = true, className }) => (
-  <span aria-hidden="true" className={cn('inline-block size-2 shrink-0 rounded-full', active ? 'animate-live bg-crit' : 'bg-ink-mute', className)} />
+  <span aria-hidden="true" className={cn('inline-block size-2 shrink-0 rounded-full', active ? 'animate-live bg-[var(--positive)]' : 'bg-ink-mute', className)} />
 );
 
 export const Stat = ({ label, value, emphasis = false }) => (
@@ -54,8 +53,8 @@ export const Tabs = ({ options, value, onChange, label, bare = false, className 
 
   const onKeyDown = (event, index) => {
     let next = null;
-    if (event.key === 'ArrowRight') next = (index + 1) % options.length;
-    if (event.key === 'ArrowLeft') next = (index - 1 + options.length) % options.length;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % options.length;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + options.length) % options.length;
     if (event.key === 'Home') next = 0;
     if (event.key === 'End') next = options.length - 1;
     if (next === null) return;
