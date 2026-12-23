@@ -403,3 +403,11 @@ describe('HTTP surface', () => {
     expect(results.find((r) => r.status === 400).json.error).toMatch(/ip/i);
   });
 });
+
+it('reports local AI limits and redacts all credentials from health snapshots', async () => {
+  const { json } = await request('/api/health');
+  expect(json.quotas.gemini).toMatchObject({ minuteLimit: 1000, limit: 10000 });
+  for (const name of ['openai', 'upstash', 'otx']) expect(json.quotas[name]).toBeDefined();
+  for (const key of ['GEMINI_API_KEY', 'OPENAI_API_KEY', 'AI_ACCESS_TOKEN', 'UPSTASH_REDIS_REST_TOKEN'])
+    expect(JSON.stringify(json)).not.toContain(process.env[key]);
+});

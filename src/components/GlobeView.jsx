@@ -1,26 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Globe from 'globe.gl';
-import { BackSide, Mesh, MeshBasicMaterial, SphereGeometry } from 'three';
+import { createEarth } from '../lib/earth-material';
 import { feature } from 'topojson-client';
 import { classColor, classMeta, withAlpha } from '../lib/palette';
 
-const MAX_LIVE_ARCS = 12;
+import { createAtlas } from '../lib/globe-atlas';
+import { useMediaQuery } from '../hooks/useMediaQuery';
+import { MinusIcon, PlusIcon, ArrowCounterClockwiseIcon, PauseIcon, PlayIcon } from '@phosphor-icons/react';
+import { IconButton } from './ui';
+
+const HOME = { lat: 22, lng: 10, altitude: 1.98 };
 const SIM_REVEAL_STEP_MS = 140;
 const COUNTRIES_URL = '/textures/countries-110m.json';
-
-// A printed atlas: flat sea, paper land, ink coastlines and a 15° graticule (drawn as paths so it
-// can follow the theme; globe.gl's built-in graticule colour is fixed).
-const GRATICULE = [
-  ...Array.from({ length: 24 }, (_, i) => Array.from({ length: 33 }, (__, j) => [-80 + j * 5, -180 + i * 15])),
-  ...Array.from({ length: 11 }, (_, i) => Array.from({ length: 73 }, (__, j) => [-75 + i * 15, -180 + j * 5])),
-];
-
-const ID_TO_COUNTRY = {
-  36: 'Australia', 76: 'Brazil', 124: 'Canada', 156: 'China', 170: 'Colombia',
-  250: 'France', 276: 'Germany', 356: 'India', 380: 'Italy', 392: 'Japan',
-  410: 'South Korea', 528: 'Netherlands', 616: 'Poland', 620: 'Portugal',
-  643: 'Russia', 704: 'Vietnam', 724: 'Spain', 826: 'United Kingdom', 840: 'United States',
-};
 
 const escapeHtml = (value) => String(value ?? '')
   .replace(/&/g, '&amp;')
@@ -29,17 +20,7 @@ const escapeHtml = (value) => String(value ?? '')
   .replace(/"/g, '&quot;')
   .replace(/'/g, '&#39;');
 
-const getCountryName = (featureObj) => {
-  const props = featureObj?.properties || {};
-  return String(props.name || props.NAME || ID_TO_COUNTRY[Number(featureObj?.id)] || 'Unknown');
-};
-
 const isFiniteNum = (value) => typeof value === 'number' && Number.isFinite(value);
-
-const hasValidCoords = (attack) =>
-  attack
-  && isFiniteNum(attack.sourceLat) && isFiniteNum(attack.sourceLng)
-  && isFiniteNum(attack.targetLat) && isFiniteNum(attack.targetLng);
 
 const hashToUnit = (value) => {
   let hash = 0;
@@ -50,10 +31,6 @@ const hashToUnit = (value) => {
   }
   return Math.abs(hash % 1000) / 1000;
 };
-
-const prefersReducedMotion = () =>
-  typeof window !== 'undefined'
-  && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
 const arcTooltip = (arc, colors) => {
   const meta = classMeta(arc.classification);
@@ -72,7 +49,7 @@ const arcTooltip = (arc, colors) => {
 };
 
 const GlobeView = ({
-  attacks,
+  attacks: arcs,
   currentStep,
   highlightedCountries,
   colors,
@@ -82,25 +59,23 @@ const GlobeView = ({
   selectedId,
   hoveredId,
 }) => {
+  const reduced = useMediaQuery('(prefers-reduced-motion: reduce)');
+  const [rotating, setRotating] = useState(true);
+  const [country, setCountry] = useState(null);
   const containerRef = useRef(null);
   const globeRef = useRef(null);
-  const outlineRef = useRef(null);
+  const earthRef = useRef(null);
+  const [textureFailed, setTextureFailed] = useState(false);
   const interaction = useRef({ hovering: false, dragging: false });
-  const latest = useRef({ isPlaying, currentStep, onAttackClick, onHoverAttack, colors });
+  const latest = useRef({ isPlaying, currentStep, onAttackClick, onHoverAttack, colors, reduced, rotating, selectedId });
   const [phase, setPhase] = useState('loading');
   const [countries, setCountries] = useState([]);
   const [mapFailed, setMapFailed] = useState(false);
   const [reveal, setReveal] = useState({ stepId: null, count: null });
 
   useEffect(() => {
-    latest.current = { isPlaying, currentStep, onAttackClick, onHoverAttack, colors };
+    latest.current = { isPlaying, currentStep, onAttackClick, onHoverAttack, colors, reduced, rotating, selectedId };
   });
-
-  const arcs = useMemo(() => {
-    const valid = (Array.isArray(attacks) ? attacks : []).filter(hasValidCoords);
-    if (currentStep) return valid;
-    return [...valid].sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, MAX_LIVE_ARCS);
-  }, [attacks, currentStep]);
 
   // The feeds cannot observe victims, so live arcs all converge on one monitoring node.
   const monitoringNode = useMemo(() => {
@@ -113,7 +88,8 @@ const GlobeView = ({
     if (!globe) return;
     const { isPlaying: playing, currentStep: step } = latest.current;
     const { hovering, dragging } = interaction.current;
-    globe.controls().autoRotate = !prefersReducedMotion() && !hovering && !dragging && (step ? Boolean(playing) : true);
+    globe.controls().autoRotate = !latest.current.reduced && !hovering && !dragging
+      && (step ? Boolean(playing) : latest.current.rotating && !latest.current.selectedId);
   };
 
   // ── Globe lifecycle ──
@@ -122,17 +98,27 @@ const GlobeView = ({
     if (!container) return undefined;
 
     let globe;
+    const earth = createEarth(() => setTextureFailed(true));
+    earthRef.current = earth;
+    let previous = performance.now();
+    earth.onBeforeRender = () => {
+      const now = performance.now();
+      if (!latest.current.reduced && globe.controls().autoRotate) {
+        earth.uniforms.drift.value = (earth.uniforms.drift.value + Math.min(100, now - previous) * 0.00000038) % 1;
+      }
+      previous = now;
+    };
     try {
-      globe = Globe()(container)
+      globe = Globe({ animateIn: false })(container)
         .backgroundColor('rgba(0,0,0,0)')
         .showAtmosphere(false)
         .showGraticules(false)
-        .globeMaterial(new MeshBasicMaterial({ color: latest.current.colors.sea }))
-        .pathsData(GRATICULE)
-        .pathTransitionDuration(0)
+        .globeMaterial(earth)
         .width(container.clientWidth || 600)
         .height(container.clientHeight || 600);
     } catch {
+      earth.dispose();
+      earthRef.current = null;
       // eslint-disable-next-line react-hooks/set-state-in-effect -- WebGL init is an external system; report its failure
       setPhase('unsupported');
       return undefined;
@@ -148,19 +134,15 @@ const GlobeView = ({
     controls.minDistance = 180;
     controls.maxDistance = 520;
 
-    const onStart = () => { interaction.current.dragging = true; applyRotation(); };
+    const onStart = () => {
+      interaction.current.dragging = true;
+      interaction.current.hovering = false;
+      setCountry(null);
+      applyRotation();
+    };
     const onEnd = () => { interaction.current.dragging = false; applyRotation(); };
     controls.addEventListener('start', onStart);
     controls.addEventListener('end', onEnd);
-
-    globe.pointOfView({ lat: 22, lng: 10, altitude: 1.6 });
-    // An ink rim: a slightly larger back-faced sphere shows only at the silhouette.
-    const outline = new Mesh(
-      new SphereGeometry(globe.getGlobeRadius() * 1.005, 96, 64),
-      new MeshBasicMaterial({ color: latest.current.colors.ink, side: BackSide }),
-    );
-    globe.scene().add(outline);
-    outlineRef.current = outline;
 
     globeRef.current = globe;
     applyRotation();
@@ -171,32 +153,27 @@ const GlobeView = ({
       if (width > 0 && height > 0) globe.width(width).height(height);
     });
     observer.observe(container);
+    const visibility = () => {
+      if (document.hidden) globe.pauseAnimation();
+      else globe.resumeAnimation();
+    };
+    document.addEventListener('visibilitychange', visibility);
 
     return () => {
       observer.disconnect();
+      document.removeEventListener('visibilitychange', visibility);
       controls.removeEventListener('start', onStart);
       controls.removeEventListener('end', onEnd);
       globeRef.current = null;
       globe.pauseAnimation?.();
-      globe.globeMaterial()?.dispose?.();
-      outline.geometry.dispose();
-      outline.material.dispose();
-      outlineRef.current = null;
+      earth.dispose();
+      earthRef.current = null;
       renderer?.dispose?.();
       globe._destructor?.();
     };
   }, []);
 
-  useEffect(applyRotation, [isPlaying, currentStep]);
-
-  // ── Theme: sea and graticule ──
-  useEffect(() => {
-    const globe = globeRef.current;
-    if (!globe) return;
-    globe.globeMaterial()?.color?.set(colors.sea);
-    outlineRef.current?.material.color.set(colors.ink);
-    globe.pathColor(() => colors.grid);
-  }, [colors, phase]);
+  useEffect(applyRotation, [isPlaying, currentStep, reduced, rotating, selectedId]);
 
   // ── Country outlines (vendored locally) ──
   useEffect(() => {
@@ -215,77 +192,98 @@ const GlobeView = ({
     return () => controller.abort();
   }, []);
 
-  const highlightKey = (highlightedCountries || []).join('|');
+  const atlas = useMemo(() => countries.length ? createAtlas(countries) : null, [countries]);
+  const affected = useMemo(() => new Set((highlightedCountries || []).map(name => name.toLowerCase())), [highlightedCountries]);
+
+  useEffect(() => {
+    const earth = earthRef.current;
+    if (!earth || !atlas) return;
+    atlas.paint(colors, affected, textureFailed);
+    earth.uniforms.boundaries.value = atlas.texture;
+    earth.uniforms.hasAtlas.value = 1;
+  }, [atlas, affected, colors, textureFailed]);
+
   useEffect(() => {
     const globe = globeRef.current;
-    if (!globe || countries.length === 0) return;
+    const container = containerRef.current;
+    if (!atlas || !globe) return;
+    let frame;
+    const show = name => {
+      setCountry(name);
+      interaction.current.hovering = Boolean(name);
+      applyRotation();
+    };
+    const move = event => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (interaction.current.dragging || interaction.current.route) return;
+        const rect = container.getBoundingClientRect();
+        const coords = globe.toGlobeCoords(event.clientX - rect.left, event.clientY - rect.top);
+        show(coords && atlas.pick(coords));
+      });
+    };
+    const leave = () => { cancelAnimationFrame(frame); show(null); };
+    container.addEventListener('pointermove', move);
+    container.addEventListener('pointerleave', leave);
+    return () => {
+      cancelAnimationFrame(frame);
+      container.removeEventListener('pointermove', move);
+      container.removeEventListener('pointerleave', leave);
+      atlas.texture.dispose();
+    };
+  }, [atlas]);
 
-    const affected = new Set((highlightedCountries || []).map((name) => name.toLowerCase()));
-    globe
-      .polygonsData(countries)
-      .polygonAltitude(0.004)
-      .polygonCapColor((f) => (affected.has(getCountryName(f).toLowerCase()) ? withAlpha(colors.high, 0.32) : colors.land))
-      .polygonSideColor(() => 'rgba(0,0,0,0)')
-      .polygonStrokeColor(() => colors.coast)
-      .polygonLabel((f) => {
-        const name = getCountryName(f);
-        return `<div class="globe-tip"><div class="globe-tip__title">${escapeHtml(name)}</div>${
-          currentStep ? `<div class="globe-tip__row"><span>Status</span><span>${affected.has(name.toLowerCase()) ? 'Affected' : 'Not affected'}</span></div>` : ''
-        }</div>`;
-      })
-      .onPolygonHover((f) => { interaction.current.hovering = Boolean(f); applyRotation(); });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [countries, highlightKey, colors, phase, Boolean(currentStep)]);
-
-  // ── Simulation: reveal arcs one by one ──
   const stepId = currentStep?.id ?? null;
   // Until this step's timers have run, show nothing; null means "reveal everything".
-  const revealCount = !stepId ? null : reveal.stepId === stepId ? reveal.count : (prefersReducedMotion() ? null : 0);
+  const revealCount = reduced || !stepId ? null : reveal.stepId === stepId ? reveal.count : 0;
   useEffect(() => {
-    if (!stepId || prefersReducedMotion()) return undefined;
-    const timers = [];
-    for (let i = 0; i < arcs.length; i += 1) {
-      timers.push(setTimeout(() => setReveal({ stepId, count: i + 1 }), 250 + i * SIM_REVEAL_STEP_MS));
-    }
-    timers.push(setTimeout(() => setReveal({ stepId, count: null }), 250 + arcs.length * SIM_REVEAL_STEP_MS + 50));
-    return () => timers.forEach(clearTimeout);
-  }, [stepId, arcs.length]);
+    if (!stepId || reduced || !arcs.length) return undefined;
+    let count = 0;
+    let timer;
+    const advance = () => {
+      count += 1;
+      setReveal({ stepId, count });
+      if (count < arcs.length) timer = setTimeout(advance, SIM_REVEAL_STEP_MS);
+    };
+    timer = setTimeout(advance, 250);
+    return () => clearTimeout(timer);
+  }, [stepId, arcs.length, reduced]);
 
-  // ── Arcs, markers, rings ──
+  const visibleArcs = useMemo(() => revealCount === null ? arcs : arcs.slice(0, revealCount), [arcs, revealCount]);
+  const activeId = hoveredId || selectedId || null;
   useEffect(() => {
     const globe = globeRef.current;
     if (!globe) return;
+    const hover = arc => {
+      interaction.current.route = Boolean(arc);
+      interaction.current.hovering = Boolean(arc);
+      if (arc) setCountry(null);
+      applyRotation();
+      latest.current.onHoverAttack?.(arc?.id ?? null);
+    };
 
-    const visibleArcs = currentStep && revealCount !== null ? arcs.slice(0, revealCount) : arcs;
-    const activeId = hoveredId || selectedId || null;
-    const reduced = prefersReducedMotion();
-
+    const layers = reduced ? ['outline', 'line'] : ['outline', 'line', 'pulse'];
+    const routes = layers.flatMap(layer => visibleArcs.map(arc => ({ ...arc, layer })));
     globe
-      .arcsData(visibleArcs)
+      .arcsData(routes)
       .arcStartLat('sourceLat')
       .arcStartLng('sourceLng')
       .arcEndLat('targetLat')
       .arcEndLng('targetLng')
-      .arcColor((arc) => {
-        const dimmed = activeId && arc.id !== activeId;
-        return withAlpha(classColor(arc.classification, colors), dimmed ? 0.16 : 0.92);
-      })
-      .arcStroke((arc) => {
-        const base = 0.28 + ((arc.score || 0) / 100) * 0.3;
-        return arc.id === activeId ? base * 1.7 : base;
-      })
       .arcAltitude((arc) => 0.16 + hashToUnit(arc.id) * 0.08 + ((arc.intensity || 5) / 10) * 0.06)
-      .arcCurveResolution(48)
-      .arcDashLength(reduced ? 1 : 0.5)
-      .arcDashGap(reduced ? 0 : 0.12)
-      .arcDashAnimateTime(reduced ? 0 : 3200)
-      .arcsTransitionDuration(reduced ? 0 : 500)
-      .arcLabel((arc) => arcTooltip(arc, colors))
-      .onArcHover((arc) => {
-        interaction.current.hovering = Boolean(arc);
-        applyRotation();
-        latest.current.onHoverAttack?.(arc ? arc.id : null);
+      .arcStroke((arc) => {
+        const width = 0.58 + (arc.score || 0) * 0.004;
+        const weight = arc.layer === 'outline' ? 2.05 : arc.layer === 'pulse' ? 1.18 : 1;
+        return width * weight;
       })
+      .arcCurveResolution(48)
+      .arcDashLength(arc => arc.layer === 'pulse' ? 0.065 : 1)
+      .arcDashGap(arc => arc.layer === 'pulse' ? 0.935 : 0)
+      .arcDashInitialGap(arc => arc.layer === 'pulse' ? hashToUnit(arc.id) : 0)
+      .arcDashAnimateTime(reduced ? 0 : arc => arc.layer === 'pulse' ? 2600 + hashToUnit(arc.id) * 900 : 0)
+      .arcsTransitionDuration(0)
+      .arcLabel((arc) => arcTooltip(arc, colors))
+      .onArcHover(hover)
       .onArcClick((arc) => {
         if (arc) latest.current.onAttackClick?.(arc);
       });
@@ -293,25 +291,24 @@ const GlobeView = ({
     const sourcePoints = visibleArcs.map((arc) => ({
       lat: arc.sourceLat,
       lng: arc.sourceLng,
-      color: withAlpha(classColor(arc.classification, colors), arc.id === activeId || !activeId ? 1 : 0.3),
-      size: arc.id === activeId ? 0.36 : 0.22,
+      arc,
+      color: classColor(arc.classification, colors),
       label: `<div class="globe-tip"><div class="globe-tip__title">${escapeHtml(arc.sourceCountry)}</div>${
         arc.sourceCity && arc.sourceCity !== 'Unknown' ? `<div class="globe-tip__row"><span>City</span><span>${escapeHtml(arc.sourceCity)}</span></div>` : ''
       }</div>`,
     }));
     const nodePoints = monitoringNode
-      ? [{ lat: monitoringNode.lat, lng: monitoringNode.lng, color: colors.ink, size: 0.3, label: '<div class="globe-tip"><div class="globe-tip__title">Monitoring node</div><div class="globe-tip__hint">The feeds cannot see victims, so every route ends here.</div></div>' }]
+      ? [{ lat: monitoringNode.lat, lng: monitoringNode.lng, color: colors.ink, size: 0.85, label: '<div class="globe-tip"><div class="globe-tip__title">Monitoring node</div><div class="globe-tip__hint">The feeds cannot see victims, so every route ends here.</div></div>' }]
       : [];
 
     globe
       .pointsData([...sourcePoints, ...nodePoints])
-      .pointColor('color')
-      .pointRadius('size')
       .pointAltitude(0.012)
       .pointsMerge(false)
-      .pointsTransitionDuration(reduced ? 0 : 300)
+      .pointsTransitionDuration(0)
       .pointLabel('label')
-      .onPointHover((point) => { interaction.current.hovering = Boolean(point); applyRotation(); });
+      .onPointHover(point => hover(point?.arc))
+      .onPointClick(point => { if (point?.arc) latest.current.onAttackClick?.(point.arc); });
 
     const ringTargets = currentStep
       ? visibleArcs.slice(-4).map((arc) => ({ lat: arc.targetLat, lng: arc.targetLng, color: classColor(arc.classification, colors) }))
@@ -319,12 +316,29 @@ const GlobeView = ({
 
     globe
       .ringsData(reduced ? [] : ringTargets)
-      .ringColor((ring) => (t) => withAlpha(ring.color, Math.max(0, (1 - t) * 0.5)))
+      .ringColor((ring) => (t) => withAlpha(ring.color, Math.max(0, (1 - t) * 0.28)))
       .ringMaxRadius(currentStep ? 4 : 5)
       .ringPropagationSpeed(currentStep ? 2.2 : 1.4)
       .ringRepeatPeriod(currentStep ? 1400 : 2600);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [arcs, revealCount, hoveredId, selectedId, monitoringNode, phase, currentStep?.id, colors]);
+  }, [visibleArcs, monitoringNode, currentStep, colors, reduced]);
+
+  useEffect(() => {
+    const globe = globeRef.current;
+    if (!globe) return;
+    globe
+      .arcColor((arc) => {
+        const dimmed = activeId && arc.id !== activeId;
+        const color = classColor(arc.classification, colors);
+        if (dimmed) return withAlpha(color, arc.layer === 'line' ? 0.23 : 0.025);
+        // A dark edge keeps the line distinct over clouds and desert.
+        if (arc.layer === 'outline') return withAlpha('#0f1012', activeId ? 0.12 : 0.24);
+        if (arc.layer === 'pulse') return '#dbd5c5';
+        return color;
+      })
+      .pointRadius(point => point.arc ? (point.arc.id === activeId ? 1 : 0.67) : point.size)
+      .pointColor(point => !point.arc || !activeId || point.arc.id === activeId
+        ? point.color : withAlpha(point.color, 0.3));
+  }, [activeId, colors]);
 
   // ── Labels: affected countries in a replay, the monitoring node when live ──
   useEffect(() => {
@@ -375,29 +389,57 @@ const GlobeView = ({
   useEffect(() => {
     const globe = globeRef.current;
     const target = currentStep?.cameraTarget;
-    if (!globe || !target) return undefined;
+    if (!globe) return undefined;
+    if (!target) {
+      globe.pointOfView(HOME);
+      return undefined;
+    }
     const timer = setTimeout(() => {
-      globe.pointOfView({ lat: target.lat, lng: target.lng, altitude: 1.8 }, prefersReducedMotion() ? 0 : 1200);
+      globe.pointOfView({ lat: target.lat, lng: target.lng, altitude: 1.8 }, reduced ? 0 : 1200);
     }, 200);
     return () => clearTimeout(timer);
-  }, [currentStep]);
+  }, [currentStep, reduced]);
 
+  const selected = !currentStep && arcs.find(item => item.id === selectedId);
+  const { sourceLat, sourceLng } = selected || {};
   useEffect(() => {
+    if (sourceLat == null) return;
+    globeRef.current?.pointOfView({ lat: sourceLat, lng: sourceLng, altitude: HOME.altitude }, reduced ? 0 : 900);
+  }, [sourceLat, sourceLng, reduced]);
+
+  const zoom = delta => {
     const globe = globeRef.current;
-    if (!globe || currentStep || !selectedId) return;
-    const arc = arcs.find((item) => item.id === selectedId);
-    if (arc) globe.pointOfView({ lat: arc.sourceLat, lng: arc.sourceLng, altitude: 1.6 }, prefersReducedMotion() ? 0 : 900);
-  }, [selectedId, arcs, currentStep]);
+    const { altitude } = globe.pointOfView();
+    globe.pointOfView({ altitude: Math.min(4.2, Math.max(0.8, altitude + delta)) }, reduced ? 0 : 220);
+  };
 
   return (
-    <div className="relative h-full w-full overflow-hidden">
+    <div className="relative h-full w-full overflow-hidden" style={{ containerType: 'size' }}>
       <div
         ref={containerRef}
-        className="absolute inset-0"
+        className="absolute inset-x-0 top-1/2 h-[min(93%,96cqw)] -translate-y-1/2"
         role="img"
         aria-hidden={phase !== 'ready'}
         aria-label={`Globe showing ${arcs.length} threat route${arcs.length === 1 ? '' : 's'}`}
       />
+
+      {phase === 'ready' && (
+        <div className="absolute right-2 bottom-12 flex flex-col rounded-[9px] border border-rule bg-sheet/95" role="group" aria-label="Globe controls">
+          <IconButton label="Zoom in" onClick={() => zoom(-0.4)}><PlusIcon /></IconButton>
+          <IconButton label="Zoom out" onClick={() => zoom(0.4)}><MinusIcon /></IconButton>
+          <IconButton label="Reset globe view" onClick={() => globeRef.current.pointOfView(HOME, reduced ? 0 : 450)}><ArrowCounterClockwiseIcon /></IconButton>
+          {!currentStep && !reduced && !selectedId && (
+            <IconButton label={rotating ? 'Pause rotation' : 'Resume rotation'} onClick={() => setRotating(value => !value)}>
+              {rotating ? <PauseIcon /> : <PlayIcon />}
+            </IconButton>
+          )}
+        </div>
+      )}
+      {country && (
+        <div className="pointer-events-none absolute left-3 top-16 rounded-md border border-rule bg-sheet px-2 py-1 text-xs">
+          {country}{currentStep && (affected.has(country.toLowerCase()) ? ' · Affected' : ' · Not affected')}
+        </div>
+      )}
 
       {phase === 'loading' && (
         <div className="absolute inset-0 grid place-items-center text-[13px] text-ink-mute" role="status">

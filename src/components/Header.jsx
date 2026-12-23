@@ -3,6 +3,7 @@ import { MoonIcon, SunIcon } from '@phosphor-icons/react';
 import { IconButton, LiveDot, Tabs } from './ui';
 import { useNow } from '../hooks/useNow';
 import { cn } from '../lib/utils';
+import Wordmark from './Wordmark';
 
 const MODE_OPTIONS = [
   { value: 'live', label: 'Live' },
@@ -30,7 +31,7 @@ const dateline = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numer
 const Clock = () => {
   const now = new Date(useNow(1000));
   return (
-    <p className="hidden items-baseline gap-2 lg:flex">
+    <p className="hidden items-baseline gap-2 xl:flex">
       <span className="text-xs text-ink-mute">{dateline.format(now)}</span>
       <time dateTime={now.toISOString()} className="text-[13px] font-medium tabular text-ink">
         {now.toISOString().slice(11, 19)} UTC
@@ -49,29 +50,34 @@ export const ConnectionStatus = ({ status, className }) => {
   );
 };
 
-const Header = ({ mode, onModeChange, provider, onProviderChange, status, theme, onToggleTheme }) => (
-  <header className="shrink-0 border-b-[3px] border-double border-ink px-4 sm:px-5">
-    <div className="flex h-14 items-center gap-4 sm:gap-8">
-      <h1 className="condensed shrink-0 text-[23px] leading-none sm:text-[26px] font-extrabold tracking-[-0.01em] text-ink">
-        Threat Globe
-      </h1>
+export const AiProviderSelect = ({ manualOnly, provider, onProviderChange, mobile = false }) => {
+  const options = manualOnly ? AI_OPTIONS.filter(option => ['gemini', 'off'].includes(option.value)) : AI_OPTIONS;
+  return (
+    <label className={mobile
+      ? 'mt-2 flex items-center justify-between gap-3 border-t border-rule pt-3 text-[13px] text-ink md:hidden'
+      : 'hidden items-center gap-2 text-xs text-ink-mute md:flex'}>
+      {manualOnly ? (mobile ? 'AI provider' : 'AI on demand') : 'AI classifier'}
+      <select
+        value={manualOnly && provider === 'auto' ? 'gemini' : provider}
+        onChange={(event) => onProviderChange(event.target.value)}
+        className="h-8 border border-rule bg-paper px-1.5 text-[13px] text-ink transition-colors hover:border-ink"
+      >
+        {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+    </label>
+  );
+};
 
-      <Tabs label="Data mode" options={MODE_OPTIONS} value={mode} onChange={onModeChange} bare className="self-stretch [&>button]:pt-4" />
+const Header = ({ mode, manualOnly, onModeChange, provider, onProviderChange, status, theme, onToggleTheme }) => (
+  <header className="masthead shrink-0 border-b border-rule bg-sheet px-4 sm:px-5">
+    <div className="flex h-12 items-center gap-4 sm:gap-8">
+      <Wordmark />
+
+      <Tabs label="Data mode" options={MODE_OPTIONS} value={mode} onChange={onModeChange} bare className="self-stretch [&>button]:h-full [&>button]:items-center [&>button]:py-0" />
 
       <div className="ml-auto flex items-center gap-2 sm:gap-5">
         <Clock />
-        <label className="hidden items-center gap-2 text-xs text-ink-mute md:flex">
-          AI classifier
-          <select
-            value={provider}
-            onChange={(event) => onProviderChange(event.target.value)}
-            className="h-7 border border-rule bg-paper px-1.5 text-[13px] text-ink transition-colors hover:border-ink"
-          >
-            {AI_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </select>
-        </label>
+        <AiProviderSelect manualOnly={manualOnly} provider={provider} onProviderChange={onProviderChange} />
         <ConnectionStatus status={status} />
         <IconButton label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} onClick={onToggleTheme}>
           {theme === 'dark' ? <SunIcon size={17} /> : <MoonIcon size={17} />}
@@ -81,5 +87,4 @@ const Header = ({ mode, onModeChange, provider, onProviderChange, status, theme,
   </header>
 );
 
-export { AI_OPTIONS };
 export default Header;

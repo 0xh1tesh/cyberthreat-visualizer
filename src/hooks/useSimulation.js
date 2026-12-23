@@ -37,6 +37,8 @@ export function useSimulation({ active }) {
     return () => clearInterval(timer);
   }, [active, isPlaying, speed, steps.length]);
 
+  const pause = useCallback(() => setIsPlaying(false), []);
+
   const reset = useCallback(() => {
     setStepIndex(0);
     setIsPlaying(false);
@@ -86,6 +88,6 @@ export function useSimulation({ active }) {
     togglePlay,
     stepBy,
     goToStep,
-    pause: () => setIsPlaying(false),
+    pause,
   };
 }

@@ -75,11 +75,13 @@ function createAiAccess(env) {
     next();
   }
 
+  let commands = 0;
   async function reserve(operation) {
     const cost = costs[operation];
     if (!configured || !cost) throw new AiBudgetError('ai_budget_unavailable');
     let result;
     try {
+      commands++;
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: { Authorization: `Bearer ${redisToken}`, 'Content-Type': 'application/json' },
@@ -95,7 +97,8 @@ function createAiAccess(env) {
     if (result !== 1) throw new AiBudgetError('ai_budget_unavailable');
   }
 
-  return { authorized, configured, requireAuthorization, reserve };
+  const usage = () => ({ configured: Boolean(endpoint && redisToken), attempts: commands });
+  return { authorized, configured, requireAuthorization, reserve, usage };
 }
 
 module.exports = { AiBudgetError, createAiAccess };

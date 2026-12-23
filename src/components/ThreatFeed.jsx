@@ -1,5 +1,4 @@
 import React, { useMemo } from 'react';
-import { AnimatePresence } from 'motion/react';
 import { ArrowClockwiseIcon } from '@phosphor-icons/react';
 import ThreatCard from './ThreatCard';
 import { Button, EmptyState, Section, Skeleton, Tabs } from './ui';
@@ -14,7 +13,8 @@ export const FILTER_OPTIONS = [
 ];
 
 const ThreatFeed = ({
-  threats,
+  attacks,
+  visible,
   status,
   filter,
   onFilterChange,
@@ -29,22 +29,17 @@ const ThreatFeed = ({
   className,
 }) => {
   const counts = useMemo(() => {
-    const result = { ALL: threats.length, DDOS: 0, MALWARE: 0, SCAN: 0, LOW: 0 };
-    threats.forEach((threat) => {
+    const result = { ALL: attacks.length, DDOS: 0, MALWARE: 0, SCAN: 0, LOW: 0 };
+    attacks.forEach((threat) => {
       const key = String(threat.classification || 'LOW').toUpperCase();
       if (key in result) result[key] += 1;
     });
     return result;
-  }, [threats]);
-
-  const visible = useMemo(() => {
-    const filtered = filter === 'ALL' ? threats : threats.filter((t) => String(t.classification).toUpperCase() === filter);
-    return [...filtered].sort((a, b) => (b.score || 0) - (a.score || 0));
-  }, [threats, filter]);
+  }, [attacks]);
 
   const options = FILTER_OPTIONS.map((option) => ({ ...option, count: counts[option.value] }));
-  const connecting = status === 'connecting' && threats.length === 0;
-  const offlineEmpty = status === 'offline' && threats.length === 0;
+  const connecting = status === 'connecting' && attacks.length === 0;
+  const offlineEmpty = status === 'offline' && attacks.length === 0;
 
   return (
     <Section
@@ -53,8 +48,8 @@ const ThreatFeed = ({
       bodyClassName="flex min-h-0 flex-1 flex-col"
       action={<span className="text-xs text-ink-mute tabular" aria-live="polite">{visible.length} shown, by score</span>}
     >
-      <div className="scroll-thin overflow-x-auto">
-        <Tabs label="Filter by severity" options={options} value={filter} onChange={onFilterChange} />
+      <div className="shrink-0 pb-2">
+        <Tabs className="severity-tabs" label="Filter by severity" options={options} value={filter} onChange={onFilterChange} />
       </div>
 
       <div className="scroll-thin -mr-2 min-h-0 flex-1 overflow-y-auto pr-2">
@@ -90,21 +85,19 @@ const ThreatFeed = ({
 
         {visible.length > 0 && (
           <ul className="divide-y divide-rule" aria-label="Threats">
-            <AnimatePresence initial={false}>
-              {visible.map((threat) => (
-                <ThreatCard
-                  key={threat.id}
-                  threat={threat}
-                  selected={threat.id === selectedId}
-                  hovered={threat.id === hoveredId}
-                  analysis={analysisStates[threat.id]}
-                  onSelect={onSelect}
-                  onHover={onHover}
-                  onReport={onReport}
-                  onAnalyze={onAnalyze}
-                />
-              ))}
-            </AnimatePresence>
+            {visible.map((threat) => (
+              <ThreatCard
+                key={threat.id}
+                threat={threat}
+                selected={threat.id === selectedId}
+                hovered={threat.id === hoveredId}
+                analysis={threat.source === 'API' ? analysisStates[threat.id] : undefined}
+                onSelect={onSelect}
+                onHover={onHover}
+                onReport={onReport}
+                onAnalyze={onAnalyze}
+              />
+            ))}
           </ul>
         )}
       </div>

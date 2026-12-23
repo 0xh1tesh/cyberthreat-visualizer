@@ -32,16 +32,15 @@ const readStoredTheme = () => {
   }
 };
 
-/** Follows the system scheme until the viewer picks one; the pick is remembered per browser. */
+/** Default to charcoal and remember explicit theme choices. */
 export function useTheme() {
   const [chosen, setChosen] = useState(readStoredTheme);
-  const systemDark = useMediaQuery('(prefers-color-scheme: dark)');
-  const theme = chosen || (systemDark ? 'dark' : 'light');
+  const theme = chosen || 'dark';
 
   useEffect(() => {
-    if (chosen) document.documentElement.dataset.theme = chosen;
-    else delete document.documentElement.dataset.theme;
-  }, [chosen]);
+    document.documentElement.dataset.theme = theme;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#111213' : '#f3f3f0');
+  }, [theme]);
 
   const toggle = useCallback(() => {
     const next = theme === 'dark' ? 'light' : 'dark';

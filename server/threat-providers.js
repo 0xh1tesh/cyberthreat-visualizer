@@ -1,3 +1,4 @@
+const { createQuotaMonitor } = require('./provider-quotas');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
@@ -102,6 +103,11 @@ function createThreatProviders({
   usageFile = path.join(__dirname, '.usage.json'),
   timeoutMs = REQUEST_TIMEOUT_MS,
 }) {
+  const quotas = createQuotaMonitor({ ipinfoKey: IPINFO_KEY, shodanKey: SHODAN_KEY, timeoutMs });
+  const quotaSnapshot = () => ({
+    abuseipdb: { ...quotas.snapshot('abuseipdb'), localLimit: ABUSE_DAILY_SAFE_THRESHOLD },
+    shodan: quotas.snapshot('shodan'), ipinfo: quotas.snapshot('ipinfo'), otx: quotas.snapshot('otx'),
+  });
   const ENABLE_ABUSE = !!ABUSE_KEY;
   const ENABLE_IPINFO = !!IPINFO_KEY;
   const ENABLE_OTX = true; // allow keyless
@@ -231,6 +237,12 @@ function createThreatProviders({
   };
 
 
+  function httpStatus(code) {
+    if (code === 429) return SOURCE_STATUS_RATE_LIMITED;
+    if (code === 401 || code === 403) return SOURCE_STATUS_UNAUTHORIZED;
+    return SOURCE_STATUS_FAILED;
+  }
+
   function getProviderHttpFailureCategory(statusCode) {
     return Number(statusCode) === 429
       ? PROVIDER_FAILURE_CATEGORIES.RATE_LIMIT
@@ -249,6 +261,7 @@ function createThreatProviders({
 
   async function requestProvider(url, options, provider) {
     const response = await fetchWithTimeout(url, { ...options, redirect: 'error' }, timeoutMs);
+    if (provider === 'abuseipdb' || provider === 'otx') quotas.observe(provider, response.headers);
     if (response.ok) incrementUsage(provider);
     return response;
   }
@@ -285,11 +298,7 @@ function createThreatProviders({
       );
 
       if (!response.ok) {
-        if (response.status === 429) {
-          setProviderStatus('abuseipdb', SOURCE_STATUS_RATE_LIMITED);
-        } else {
-          setProviderStatus('abuseipdb', SOURCE_STATUS_FAILED);
-        }
+        setProviderStatus('abuseipdb', httpStatus(response.status));
         logProviderFailure('abuseipdb', {
           category: getProviderHttpFailureCategory(response.status),
           status: response.status,
@@ -344,7 +353,7 @@ function createThreatProviders({
           status: response.status,
             reason: 'general_lookup_failed',
         });
-        setProviderStatus('otx', SOURCE_STATUS_FAILED);
+        setProviderStatus('otx', httpStatus(response.status));
         return null;
       }
       const json = await response.json();
@@ -379,16 +388,7 @@ function createThreatProviders({
         return null;
       }
       if (!response.ok) {
-        if (response.status === 403) {
-          setProviderStatus('shodan', SOURCE_STATUS_UNAUTHORIZED);
-        } else {
-          setProviderStatus('shodan', SOURCE_STATUS_FAILED);
-        }
-        logProviderFailure('shodan', {
-          category: getProviderHttpFailureCategory(response.status),
-          status: response.status,
-            reason: 'host_lookup_failed',
-        });
+        setProviderStatus('shodan', httpStatus(response.status));
         return null;
       }
       const json = await response.json();
@@ -416,7 +416,7 @@ function createThreatProviders({
         'ipinfo'
       );
       if (!response.ok) {
-        setProviderStatus('ipinfo', SOURCE_STATUS_FAILED);
+        setProviderStatus('ipinfo', httpStatus(response.status));
         logProviderFailure('ipinfo', {
           category: getProviderHttpFailureCategory(response.status),
           status: response.status,
@@ -552,6 +552,7 @@ function createThreatProviders({
   }
 
   return {
+    quotaSnapshot, refreshQuotas: quotas.refresh,
     hasBlacklist: ENABLE_ABUSE, fetchAbuseBlacklist, enrichIp, getProviderHealthLabel,
     getProviderBaselineSourceStatus, resolveActiveSources, usageSnapshot, warnMissingKeys,
   };

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import { ArrowUpRightIcon, CheckIcon, CircleNotchIcon, CopyIcon, PrinterIcon, WarningIcon, XIcon } from '@phosphor-icons/react';
 import { Button, IconButton, Swatch, Tag } from './ui';
 import { cn } from '../lib/utils';
@@ -20,9 +20,15 @@ const RISK_LABEL = { HIGH: 'High risk', MEDIUM: 'Medium risk', LOW: 'Low risk' }
 
 const cacheKey = (ip, provider) => `${ip}|${provider}`;
 
-const readSummary = (reports, key) => {
+const reportVersion = threat => JSON.stringify([
+  threat.id, threat.source, threat.origin.country, threat.classification, threat.score,
+  threat.signals?.abuseScore, threat.signals?.otxHits, threat.signals?.portExposure,
+  threat.sources, threat.ai,
+]);
+
+const readSummary = (reports, key, version) => {
   const entry = reports?.get(key);
-  if (!entry) return null;
+  if (!entry || entry.version !== version) return null;
   if (entry.expiresAt <= Date.now()) {
     reports.delete(key);
     return null;
@@ -68,11 +74,11 @@ const ReportDialog = ({ threat, onClose, aiProvider, aiToken, reports }) => {
   const dialogRef = useRef(null);
   const requestRef = useRef(null);
   const [status, setStatus] = useState('idle');
-  const [summary, setSummary] = useState(() => (ip ? readSummary(reports, cacheKey(ip, aiProvider)) : null));
+  const canSummarize = aiProvider !== 'off' && Boolean(ip) && !threat.synthetic && threat.source !== 'SEED';
+  const [summary, setSummary] = useState(() => (canSummarize ? readSummary(reports, cacheKey(ip, aiProvider), reportVersion(threat)) : null));
   const [error, setError] = useState(null);
   const [copied, setCopied] = useState(false);
 
-  const canSummarize = Boolean(ip) && !threat.synthetic;
   const meta = classMeta(threat.classification);
 
   const abortRequest = useCallback(() => {
@@ -111,7 +117,8 @@ const ReportDialog = ({ threat, onClose, aiProvider, aiToken, reports }) => {
     document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('keydown', onKeyDown);
-      if (previous instanceof HTMLElement) previous.focus();
+      if (previous instanceof HTMLElement && previous.isConnected && previous !== document.body) previous.focus();
+      else document.querySelector('main')?.focus({ preventScroll: true });
     };
   }, [onClose]);
 
@@ -148,6 +155,7 @@ const ReportDialog = ({ threat, onClose, aiProvider, aiToken, reports }) => {
         },
       });
 
+      if (controller.signal.aborted) return;
       const ai = data?.ai_summary;
       if (!ai?.used) {
         setError(describeApiError({ code: ai?.reason_code }));
@@ -161,7 +169,7 @@ const ReportDialog = ({ threat, onClose, aiProvider, aiToken, reports }) => {
         risk: String(ai.risk_level || 'MEDIUM').toUpperCase(),
         provider: String(ai.provider || aiProvider).toUpperCase(),
       };
-      reports?.set(cacheKey(ip, aiProvider), { value: result, expiresAt: Date.now() + SUMMARY_TTL_MS });
+      reports?.set(cacheKey(ip, aiProvider), { version: reportVersion(threat), value: result, expiresAt: Date.now() + SUMMARY_TTL_MS });
       setSummary(result);
       setStatus('idle');
     } catch (err) {
@@ -193,7 +201,7 @@ const ReportDialog = ({ threat, onClose, aiProvider, aiToken, reports }) => {
 
   return (
     <motion.div
-      className="fixed inset-0 z-50 grid place-items-end bg-ink/45 sm:place-items-center sm:p-6 print:static print:block print:bg-transparent"
+      className="fixed inset-0 z-50 grid place-items-end bg-black/65 sm:place-items-center sm:p-6 print:static print:block print:bg-transparent"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
@@ -210,7 +218,7 @@ const ReportDialog = ({ threat, onClose, aiProvider, aiToken, reports }) => {
         animate={{ opacity: 1, y: 0 }}
         exit={{ opacity: 0, y: 24 }}
         transition={{ type: 'spring', stiffness: 420, damping: 38 }}
-        className="flex max-h-[100dvh] w-full flex-col overflow-hidden border-t-[6px] border-ink bg-sheet shadow-[0_32px_80px_-24px_rgb(0_0_0/0.45)] sm:max-h-[88vh] sm:max-w-2xl"
+        className="flex max-h-[100dvh] w-full flex-col overflow-hidden border border-rule sm:rounded-xl bg-sheet shadow-[0_32px_80px_-24px_rgb(0_0_0/0.45)] sm:max-h-[88vh] sm:max-w-2xl"
       >
         <header className="px-6 pt-4 sm:px-8">
           <div className="flex items-center justify-between gap-3">
@@ -227,9 +235,9 @@ const ReportDialog = ({ threat, onClose, aiProvider, aiToken, reports }) => {
             </div>
           </div>
 
-          <div className="mt-2 flex items-end justify-between gap-6 border-b border-ink pb-5">
+          <div className="mt-2 flex items-end justify-between gap-3 border-b border-rule pb-5">
             <div className="min-w-0">
-              <h2 id={titleId} className="condensed text-[44px] leading-[0.95] font-extrabold tracking-[-0.015em] text-ink">
+              <h2 id={titleId} className="condensed break-words text-[30px] sm:text-[40px] leading-[0.95] font-extrabold tracking-[-0.015em] text-ink">
                 <span className="sr-only">Threat report: </span>{threat.origin.country}
               </h2>
               <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -241,7 +249,7 @@ const ReportDialog = ({ threat, onClose, aiProvider, aiToken, reports }) => {
                   <button
                     type="button"
                     onClick={copyIp}
-                    className="inline-flex items-center gap-1.5 font-mono text-[12.5px] text-ink-soft transition-colors hover:text-ink"
+                    className="inline-flex max-w-full items-center gap-1.5 font-mono text-[12.5px] [overflow-wrap:anywhere] text-ink-soft transition-colors hover:text-ink"
                     aria-label={`Copy IP address ${ip}`}
                   >
                     {ip}
@@ -253,7 +261,7 @@ const ReportDialog = ({ threat, onClose, aiProvider, aiToken, reports }) => {
               </div>
             </div>
             <div className="shrink-0 text-right">
-              <p className={cn('condensed text-[72px] leading-[0.8] font-extrabold tabular', meta.rank === 3 ? 'text-crit' : 'text-ink')}>
+              <p className={cn('condensed text-[46px] sm:text-[64px] leading-[0.8] font-extrabold tabular', meta.rank === 3 ? 'text-crit' : 'text-ink')}>
                 {Math.round(threat.score)}
               </p>
               <p className="mt-1.5 text-xs text-ink-mute">score out of 100</p>
@@ -281,7 +289,7 @@ const ReportDialog = ({ threat, onClose, aiProvider, aiToken, reports }) => {
           >
             {!canSummarize && (
               <p className="text-[13.5px] text-ink-mute">
-                AI summaries are only available for live threats with a real source IP.
+                {aiProvider === 'off' ? 'Choose an AI provider to enable summaries.' : 'AI summaries are only available for live threats with a real source IP.'}
               </p>
             )}
 
@@ -301,7 +309,7 @@ const ReportDialog = ({ threat, onClose, aiProvider, aiToken, reports }) => {
             )}
 
             {summary && (
-              <div className="space-y-4">
+              <div className="analysis-result space-y-4">
                 <p className="text-xs text-ink-mute">
                   Written by {summary.provider}. <span className="font-semibold text-ink">{RISK_LABEL[summary.risk] || `${summary.risk} risk`}</span>
                 </p>
@@ -344,11 +352,9 @@ const ReportDialog = ({ threat, onClose, aiProvider, aiToken, reports }) => {
 };
 
 const ThreatReportModal = ({ threat, isOpen, onClose, aiProvider = 'auto', aiToken, reports }) => (
-  <AnimatePresence>
-    {isOpen && threat && (
-      <ReportDialog key={`${threat.id}|${aiProvider}`} threat={threat} onClose={onClose} aiProvider={aiProvider} aiToken={aiToken} reports={reports} />
-    )}
-  </AnimatePresence>
+  isOpen && threat && (
+    <ReportDialog key={`${reportVersion(threat)}|${aiProvider}`} threat={threat} onClose={onClose} aiProvider={aiProvider} aiToken={aiToken} reports={reports} />
+  )
 );
 
 export default ThreatReportModal;

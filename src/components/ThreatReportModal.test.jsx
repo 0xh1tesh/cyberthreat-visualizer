@@ -93,3 +93,14 @@ describe('ThreatReportModal', () => {
     expect((await screen.findByRole('alert')).textContent).toMatch(/no ai provider/i);
   });
 });
+
+it('discards a summary when a refresh changes the score for the same IP', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(summaryResponse()));
+  const props = { isOpen: true, reports: new Map(), onClose: vi.fn() };
+  const { rerender } = render(<ThreatReportModal {...props} threat={baseThreat()} />);
+  fireEvent.click(screen.getByRole('button', { name: /generate summary/i }));
+  await screen.findByText('Assessment text');
+  rerender(<ThreatReportModal {...props} threat={baseThreat({ score: 1, classification: 'LOW' })} />);
+  expect(screen.queryByText('Assessment text')).toBeNull();
+  expect(screen.getByRole('button', { name: /generate summary/i })).toBeTruthy();
+});
